@@ -78,11 +78,24 @@ export function createWatcher ({ startScan, isScanning, showWindow, notify, list
 
   /* ── Red a vigilar ───────────────────────────────────────────────────── */
 
+  /**
+   * La red que se vigila, mirada de nuevo antes de cada barrido. El id lleva la
+   * IP de esta máquina (`Wi-Fi::192.168.1.2`): si el router le dio otra, o la
+   * laptop cambió de red, el id guardado ya no existe. Antes se seguía usando la
+   * red vieja para siempre: con la IP nueva, esta máquina figuraba dos veces y
+   * avisaba que habías llegado vos; en otra red, seguía barriendo la anterior.
+   * Ahora se busca la misma interfaz con su dirección de hoy, y si no está, la
+   * LAN que haya.
+   */
   async function resolveScope () {
-    const scopes = await listScopes()
-    scope = scopes.find(s => s.id === cfg.scopeId) ||
-      scopes.find(s => s.kind === 'lan' && s.sweepable) ||
-      scopes.find(s => s.sweepable) ||
+    const all = (await listScopes()).filter(s => s.sweepable)
+    const scopes = all.filter(s => !s.custom)
+    const iface = String(cfg.scopeId || '').split('::')[0]
+    scope = all.find(s => s.id === cfg.scopeId) ||
+      scopes.find(s => s.iface === iface && s.kind === 'lan') ||
+      scopes.find(s => s.kind === 'lan') ||
+      scopes.find(s => s.iface === iface) ||
+      scopes[0] ||
       null
     return scope
   }
@@ -101,7 +114,7 @@ export function createWatcher ({ startScan, isScanning, showWindow, notify, list
     if (!cfg.enabled) return
     if (running) return
     if (isScanning()) { schedule(RETRY_MS); emit(); return }
-    if (!scope && !(await resolveScope())) { schedule(RETRY_MS); emit(); return }
+    if (!(await resolveScope())) { schedule(RETRY_MS); emit(); return }
 
     running = true
     nextRun = null
@@ -189,14 +202,28 @@ export function createWatcher ({ startScan, isScanning, showWindow, notify, list
         }))
       },
       { type: 'separator' },
-      { label: 'Dejar de vigilar', click: () => configure({ enabled: false }) },
+      // Sin vigilancia no hay bandeja: si la ventana estaba escondida, Beacon
+      // quedaba corriendo sin ícono ni ventana. Se la muestra.
+      { label: 'Dejar de vigilar', click: () => { configure({ enabled: false }); showWindow() } },
       { label: 'Salir de Beacon', click: () => { app.quitting = true; app.quit() } }
     ]))
   }
 
   /* ── API ─────────────────────────────────────────────────────────────── */
 
-  async function configure (patch) {
+  /**
+   * De a uno: cada cambio parte del anterior ya guardado. Dos seguidos (prender
+   * y elegir el intervalo, o un click en la bandeja a la vez) armaban los dos su
+   * ajuste desde el mismo `cfg` viejo, y el segundo pisaba al primero.
+   */
+  let configuring = Promise.resolve()
+  function configure (patch) {
+    const run = configuring.then(() => applyConfig(patch))
+    configuring = run.catch(() => {})
+    return run
+  }
+
+  async function applyConfig (patch) {
     const next = { ...cfg, ...patch }
     if (!INTERVALS.includes(next.intervalMin)) next.intervalMin = 15
     const scopeChanged = next.scopeId !== cfg.scopeId

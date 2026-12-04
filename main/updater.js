@@ -17,6 +17,14 @@ const CHANNEL = 'update:state'
 /** Buscar en el primer frame compite con el arranque de la ventana y el bootstrap
  *  de red. Se deja respirar la app y recién después se consulta GitHub. */
 const INITIAL_DELAY = 6000
+/**
+ * Con la vigilancia, Beacon puede vivir semanas en la bandeja: antes buscaba una
+ * sola vez, al abrir, y no se enteraba de nada más. Ahora vuelve a mirar cada
+ * tanto, y si una búsqueda falla (sin red al iniciar sesión) reintenta pronto.
+ */
+const RECHECK_MS = 6 * 60 * 60 * 1000
+const RETRY_MS = 30 * 60 * 1000
+let retryTimer = null
 
 let autoUpdater = null
 let getWin = () => null
@@ -77,9 +85,16 @@ export async function start (winGetter, { auto = true } = {}) {
     phase: 'downloading', progress: p.percent, speed: p.bytesPerSecond, total: p.total
   }))
   autoUpdater.on('update-downloaded', (info) => emit({ phase: 'ready', next: info.version, progress: 100 }))
-  autoUpdater.on('error', (err) => emit({ phase: 'error', error: err?.message || String(err) }))
+  autoUpdater.on('error', (err) => {
+    emit({ phase: 'error', error: err?.message || String(err) })
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => check(false), RETRY_MS)
+  })
 
-  if (auto) setTimeout(() => check(false), INITIAL_DELAY)
+  if (auto) {
+    setTimeout(() => check(false), INITIAL_DELAY)
+    setInterval(() => check(false), RECHECK_MS)
+  }
 }
 
 export async function check (manual = false) {
@@ -87,6 +102,7 @@ export async function check (manual = false) {
     return emit({ phase: 'idle', reason: app.isPackaged ? 'no-updater' : 'dev', manual })
   }
   if (state.phase === 'downloading' || state.phase === 'ready') return emit({ manual })
+  clearTimeout(retryTimer)
 
   emit({ phase: 'checking', manual })
   try {

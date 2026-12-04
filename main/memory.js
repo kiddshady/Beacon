@@ -50,6 +50,24 @@ function summarize (host) {
 
 const portsOf = (host) => (host.ports || []).map(p => p.port)
 
+/** MAC privada (administrada localmente): el segundo dígito es 2, 6, A o E. */
+const isPrivateMac = (mac) => !!mac && /^.[26AE]/i.test(mac)
+
+/**
+ * Los puertos que este aparato tiene abiertos y nunca se le habían visto, pero
+ * solo entre los que ya se le habían MIRADO. "¿Quién está?" toca seis puertos y
+ * el escaneo rápido cien: sin esto, pasar de uno al otro marcaba como nuevos
+ * puertos que estuvieron abiertos siempre. Un registro sin la lista de mirados
+ * (anterior a esto) no marca nada hasta tenerla.
+ */
+function newPortsOf (device, ports) {
+  if (!Array.isArray(device?.knownPorts) || !Array.isArray(device?.coveredPorts)) return []
+  const covered = new Set(device.coveredPorts)
+  return ports.filter(p => !device.knownPorts.includes(p) && covered.has(p))
+}
+
+const union = (a, b) => [...new Set([...(a || []), ...(b || [])])].sort((x, y) => x - y)
+
 /**
  * Una sesión de escaneo sobre una red: congela lo que se sabía ANTES de empezar,
  * para que cada host se compare contra eso y no contra lo que el mismo escaneo
@@ -68,6 +86,26 @@ export async function openSession (netKey) {
     lastByIp.set(entry.ip, entry)
   }
 
+  /** Las MAC que ya aparecieron en este escaneo (para no confundir a nadie con un ausente). */
+  const seenMacs = new Set()
+
+  /**
+   * ¿Es alguien conocido con la MAC cambiada? iOS ("Rotativa") y algunos
+   * Android cambian su MAC privada cada tanto, y cada cambio era un aparato
+   * nuevo: aviso de "alguien nuevo", el viejo en "faltan" y el nombre que le
+   * pusiste, perdido. Se lo reconoce solo con pistas firmes: los dos con MAC
+   * privada, el mismo tipo de aparato, el viejo ausente de este escaneo, y la
+   * misma IP o el mismo nombre. Si hay más de un candidato, no se adivina.
+   */
+  function rotated (host) {
+    if (!isPrivateMac(host.mac)) return null
+    const candidates = [...lastByKey.values()].filter(e =>
+      e.mac && e.mac !== host.mac && isPrivateMac(e.mac) && !seenMacs.has(e.mac) &&
+      data.devices[e.key] && (e.kind || 'unknown') === (host.kind || 'unknown') &&
+      (e.ip === host.ip || (host.name && e.name && e.name === host.name)))
+    return candidates.length === 1 ? candidates[0] : null
+  }
+
   function lookup (host) {
     const key = deviceKey(host, netKey)
     const device = data.devices[key]
@@ -77,6 +115,8 @@ export async function openSession (netKey) {
       const prev = lastByIp.get(host.ip)
       if (prev) return { key: prev.key, device: data.devices[prev.key], last: prev }
     }
+    const prev = rotated(host)
+    if (prev) return { key, device: data.devices[prev.key], last: prev, rotatedFrom: prev.key }
     return { key, device: null, last: null }
   }
 
@@ -84,14 +124,19 @@ export async function openSession (netKey) {
     netKey,
     scannedBefore,
 
+    /** Antes de anotar el resultado final: quiénes aparecieron, todos juntos. */
+    present (hosts) {
+      for (const h of hosts) if (h.mac) seenMacs.add(h.mac.toUpperCase())
+    },
+
     /** Le cuelga al host su identidad, su alias y lo que se recuerda de él. */
     annotate (host) {
+      if (host.mac) seenMacs.add(host.mac.toUpperCase())
       const { key, device, last } = lookup(host)
       const seenBefore = !!device
-      // Un puerto abierto que nunca se le vio a este aparato. Solo si ya se le
-      // conocían puertos: un registro viejo sin esa lista no marca nada.
-      const known = device?.knownPorts
-      const newPorts = known ? portsOf(host).filter(p => !known.includes(p)) : []
+      // Un puerto abierto que nunca se le vio a este aparato, entre los que ya
+      // se le habían mirado (newPortsOf).
+      const newPorts = newPortsOf(device, portsOf(host))
       return {
         ...host,
         key,
@@ -114,16 +159,24 @@ export async function openSession (netKey) {
      * Cierra el escaneo: actualiza lo que se sabe de cada aparato, guarda la foto
      * de la red y devuelve el diff contra la vez anterior.
      */
-    async commit (hosts, { preset, complete }) {
+    async commit (hosts, { preset, complete, probed = [] }) {
       const now = Date.now()
       const seenKeys = new Set()
       const added = []
       const moved = []
       const openedPorts = []
 
+      for (const h of hosts) if (h.mac) seenMacs.add(h.mac.toUpperCase())
       for (const host of hosts) {
-        const { key, device, last } = lookup(host)
+        const { key, device, last, rotatedFrom } = lookup(host)
         seenKeys.add(key)
+        // Cambió de MAC: el registro (alias, historia, puertos) pasa a la nueva
+        // y el viejo no cuenta como ausente.
+        if (rotatedFrom) {
+          seenKeys.add(rotatedFrom)
+          data.devices[key] = device
+          delete data.devices[rotatedFrom]
+        }
         const summary = summarize(host)
         const ports = portsOf(host)
 
@@ -131,17 +184,12 @@ export async function openSession (netKey) {
           if (scannedBefore && last && last.ip !== host.ip) {
             moved.push({ key, name: device.alias || summary.display, from: last.ip, to: host.ip })
           }
-          // Puertos que nunca se le vieron. Un registro anterior a esta lista se
-          // completa en silencio: si no, al actualizar todo sería "nuevo".
-          if (Array.isArray(device.knownPorts)) {
-            const opened = ports.filter(p => !device.knownPorts.includes(p))
-            if (opened.length) {
-              openedPorts.push({ key, name: device.alias || summary.display, ip: host.ip, ports: opened })
-              device.knownPorts = [...new Set([...device.knownPorts, ...ports])].sort((a, b) => a - b)
-            }
-          } else {
-            device.knownPorts = [...ports].sort((a, b) => a - b)
-          }
+          // Puertos que nunca se le vieron, entre los ya mirados (newPortsOf).
+          // Lo que falte de las listas se completa en silencio.
+          const opened = newPortsOf(device, ports)
+          if (opened.length) openedPorts.push({ key, name: device.alias || summary.display, ip: host.ip, ports: opened })
+          device.knownPorts = union(device.knownPorts, ports)
+          device.coveredPorts = union(device.coveredPorts, probed)
           Object.assign(device, {
             lastSeen: now,
             seenCount: (device.seenCount || 0) + 1,
@@ -156,6 +204,7 @@ export async function openSession (netKey) {
             seenCount: 1,
             last: summary,
             knownPorts: [...ports].sort((a, b) => a - b),
+            coveredPorts: union([], probed),
             networks: { [netKey]: { lastSeen: now, ip: host.ip } }
           }
           if (scannedBefore) added.push({ key, name: summary.display, ip: host.ip, kind: summary.kind })

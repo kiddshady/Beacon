@@ -481,6 +481,17 @@ function handleEvent (evt) {
       break
     }
 
+    case 'host:gone': {
+      // Estaba solo en la tabla ARP vieja de Windows y no contestó: se fue.
+      if (!state.hosts.delete(evt.ip)) break
+      radar.remove(evt.ip)
+      if (state.selected === evt.ip) { state.selected = null; inspector.close() }
+      updateStats()
+      renderLegend()
+      renderSide()
+      break
+    }
+
     case 'notice':
       renderNotice($('#notices'), evt.message)
       break

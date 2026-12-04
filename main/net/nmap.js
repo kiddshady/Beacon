@@ -155,8 +155,12 @@ export function runNmap ({ bin, args, onHost, onProgress, signal }) {
         if (host) { hosts.push(host); onHost?.(host) }
       }
 
-      const pct = buffer.match(/percent="([\d.]+)"/)
-      if (pct) onProgress?.(parseFloat(pct[1]))
+      // El avance llega cada pocos segundos (--stats-every): vale el último.
+      const pcts = [...buffer.matchAll(/percent="([\d.]+)"/g)]
+      if (pcts.length) onProgress?.(parseFloat(pcts.at(-1)[1]))
+      // Lo que no es un host a medio llegar ya se leyó: no se acumula.
+      const open = buffer.indexOf('<host ')
+      buffer = open === -1 ? buffer.slice(-256) : buffer.slice(open)
     })
 
     child.stderr.on('data', c => { stderr += c.toString('utf8') })

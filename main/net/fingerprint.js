@@ -21,7 +21,13 @@ const VENDOR_HINTS = [
   [/nintendo|sony interactive|microsoft corporation/i,    'console']
 ]
 
+/** Lo que reporta Tailscale de cada aparato. */
+const OS_HINTS = { android: 'phone', ios: 'phone', windows: 'pc', macos: 'pc', linux: 'pc', tvos: 'media' }
+
 const PORT_HINTS = [
+  // Google Cast: un Chromecast, un Google TV o un Android TV. Va antes que el
+  // fabricante: las cajas de Android TV salen de fábricas que también hacen domótica.
+  [[8008, 8009],     'media'],
   [[9100, 515, 631], 'printer'],
   [[554],            'camera'],
   [[8123, 1883],     'iot'],
@@ -68,6 +74,10 @@ export function fingerprint (host) {
 
   const byUpnp = UPNP_HINTS[host.upnp?.deviceType]
   if (byUpnp) return byUpnp
+
+  // Por Tailscale no hay MAC ni fabricante, pero el sistema lo dice él mismo.
+  const byOs = OS_HINTS[String(host.tailscale?.os || '').toLowerCase()]
+  if (byOs) return byOs
 
   const openPorts = (host.ports || []).map(p => p.port)
   const haystack = `${host.vendor || ''} ${host.name || ''} ${host.model || ''} ${host.upnp?.manufacturer || ''}`

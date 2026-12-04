@@ -19,6 +19,19 @@ emite un ARP request antes de cada intento. Después se lee la tabla ARP y ahí 
 todos — incluso los que tienen absolutamente todos los puertos cerrados, porque a
 nivel de enlace igual contestaron. Un /24 entero tarda ~2 segundos.
 
+**Lo que la tabla ARP dice no alcanza solo.** Windows recuerda por mucho tiempo a
+un vecino que se fue, y `arp -a` lo sigue mostrando. El que figuraba en la tabla
+antes de empezar y no contestó por TCP se confirma: el barrido obliga a Windows a
+revalidarlo, y se espera a que termine (`Get-NetNeighbor`, a la par de la
+identificación). El que resulta ido, se apaga del radar y de la lista.
+
+**Tailscale no se barre: se le pregunta.** En Windows su interfaz tiene una sola
+dirección (/32): no hay vecinos que tocar, y los celulares del otro lado del túnel
+no contestan en ningún puerto. La lista sale de `tailscale status --json` (nombre,
+sistema, conectado o no) y la latencia de `tailscale ping`, que además dice si el
+túnel va directo — y si el otro lado es de tu LAN, el aparato también está en tu
+red de casa — o por un relevo.
+
 **nmap corre solo sobre lo que ya se encontró vivo.** Descubrir 254 direcciones nos
 cuesta 2 segundos; a nmap con `-sV` le costaría horas. Se lo apunta a la lista de
 IPs vivas y baja a minutos.
@@ -47,6 +60,7 @@ main/
     presets.js       los botones
     nmap.js          wrapper con parseo XML en streaming
     wol.js           el paquete mágico de Wake-on-LAN
+    tailscale.js     la tailnet: tailscale status --json y tailscale ping
     range.js         un rango escrito a mano → scope (10.0.0.0/24, 192.168.1.1-50, una IP)
     ping.js          ping en vivo (ping.exe, con knock TCP de respaldo)
     scanner.js       orquesta todo y emite hallazgos a medida que aparecen
@@ -98,8 +112,13 @@ test/
   y quién **cambió de IP**. La identidad es la MAC; los teléfonos con MAC aleatoria
   la mantienen por red, así que igual se reconocen. El primer escaneo de una red no
   marca nada como nuevo: no habría con qué comparar. También se acuerda de qué
-  **puertos** le vio abiertos a cada aparato: uno que nunca le vio es "puerto nuevo",
-  en el aviso, en el detalle y en la vigilancia (te avisa "al NAS se le abrió el 22").
+  **puertos** le vio abiertos a cada aparato y de cuáles le **miró**: uno abierto que
+  nunca le vio, entre los ya mirados, es "puerto nuevo", en el aviso, en el detalle y
+  en la vigilancia (te avisa "al NAS se le abrió el 22"). Pasar de "¿Quién está?"
+  (seis puertos) al escaneo rápido (cien) no marca nada: esos no se habían mirado.
+  Un celular que cambia su MAC privada (iOS "Rotativa") se reconoce si el de antes
+  falta y coinciden el tipo y la IP o el nombre: conserva su alias y su historia.
+  Un barrido donde no contestó nadie, ni el router (la red caída), no se guarda.
 - **Historial.** El reloj en la cabecera del panel: los últimos 40 escaneos completos
   de esta red — cuándo, con qué preset, cuántos aparatos, qué cambió — y cada fila se
   despliega para ver quiénes estaban.
@@ -140,7 +159,9 @@ test/
   barrer ahora, cambiar el intervalo, dejar de vigilar, salir) y **cerrar la ventana
   la esconde ahí** en vez de cerrar la app. Al volver de suspensión barre a los 30 s.
   Los barridos se ven en la ventana como un escaneo normal; un escaneo a mano en curso
-  nunca se interrumpe (el vigilante reintenta al minuto). En el popover elegís qué red
+  nunca se interrumpe (el vigilante reintenta al minuto). La red se vuelve a mirar
+  antes de cada barrido: si el router le dio otra IP a la compu o la laptop cambió
+  de red, vigila la de hoy. "Dejar de vigilar" desde la bandeja trae la ventana. En el popover elegís qué red
   vigilar (las detectadas o el rango a mano) y, en la app instalada, **arrancar con
   Windows** escondida en la bandeja para que la vigilancia sobreviva a un reinicio.
 - **Atajos.** `Ctrl+Enter` escanea o detiene, `1`–`4` eligen qué escanear, `/` va al
@@ -208,7 +229,7 @@ mayorista que se lo vendió, así que buscar al revés devolvería siempre al ma
 ## Actualizaciones
 
 La app empaquetada consulta los releases de `kiddshady/Beacon` unos segundos después
-de abrir, baja la versión nueva en silencio y avisa recién cuando ya está lista, con
+de abrir y después cada 6 horas (si falla, reintenta a la media hora), baja la versión nueva en silencio y avisa recién cuando ya está lista, con
 un botón para reiniciar. Si no lo tocás, se instala sola al cerrar. En desarrollo no
 busca nada. Para buscar a mano o ver en qué anda: el botón de información en la barra
 de título (Acerca de).

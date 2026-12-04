@@ -17,7 +17,7 @@ const MULTICAST_OR_BROADCAST = /^(?:224\.|239\.|255\.|0\.)/
 export async function readArpTable () {
   let stdout = ''
   try {
-    ({ stdout } = await run('arp', ['-a'], { windowsHide: true, maxBuffer: 4 << 20 }))
+    ({ stdout } = await run('arp', ['-a'], { windowsHide: true, timeout: 5000, maxBuffer: 4 << 20 }))
   } catch {
     return new Map()
   }
@@ -37,3 +37,46 @@ export async function readArpTable () {
   }
   return table
 }
+
+/**
+ * Los que solo figuran en la tabla ARP, ¿siguen estando? Windows guarda a un
+ * vecino que se fue durante mucho tiempo (como Stale), y `arp -a` lo sigue
+ * mostrando: un celular que se fue hace una hora aparecía en cada escaneo.
+ *
+ * El barrido ya les mandó algo a todos, y eso obliga a Windows a revalidarlos
+ * (Stale → Probe → Reachable si contestan, o Unreachable si no). Acá se espera
+ * a que esa revalidación termine, mirando el estado de cada uno, con un tope:
+ * un celular dormido tardó 5 s en contestar. Devuelve ip → estado; el que no
+ * figura ya no está en la tabla. `null` si no se puede saber (no es Windows, o
+ * PowerShell no contestó): entonces no se descarta a nadie.
+ */
+export async function confirmNeighbours (ips, { maxWait = 10000 } = {}) {
+  if (process.platform !== 'win32' || !ips.length) return null
+  const list = ips.filter(ip => /^\d+\.\d+\.\d+\.\d+$/.test(ip)).map(ip => `'${ip}'`).join(',')
+  const script = `
+$ips = @(${list})
+$deadline = (Get-Date).AddMilliseconds(${maxWait})
+do {
+  $n = @(Get-NetNeighbor -AddressFamily IPv4 -IPAddress $ips -ErrorAction SilentlyContinue)
+  $pending = @($n | Where-Object { $_.State -in 'Delay','Probe','Incomplete' })
+  if ($pending.Count -eq 0) { break }
+  Start-Sleep -Milliseconds 400
+} while ((Get-Date) -lt $deadline)
+$n | ForEach-Object { "$($_.IPAddress) $($_.State)" }`
+  try {
+    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true, timeout: maxWait + 6000, maxBuffer: 1 << 20
+    })
+    const states = new Map()
+    for (const line of stdout.split(/\r?\n/)) {
+      const [ip, st] = line.trim().split(/\s+/)
+      if (ip && st) states.set(ip, st)
+    }
+    return states
+  } catch {
+    return null
+  }
+}
+
+/** Sigue estando, según su estado. Lo dudoso (Probe al vencer el plazo, Stale) se queda. */
+export const neighbourGone = (state) => state === undefined || state === 'Unreachable' || state === 'Incomplete'

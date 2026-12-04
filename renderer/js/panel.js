@@ -245,6 +245,28 @@ function historyLine (host) {
   return line ? line[0].toUpperCase() + line.slice(1) + '.' : null
 }
 
+const OS_NAME = { android: 'Android', ios: 'iOS', windows: 'Windows', macos: 'macOS', linux: 'Linux', tvos: 'tvOS' }
+
+/**
+ * Lo que dice Tailscale de un aparato de la tailnet, en lugar de MAC y
+ * fabricante (por el túnel no hay ninguno de los dos). El túnel cuenta por
+ * dónde va: directo, y si el otro lado es de la LAN el aparato también está
+ * en tu red de casa; o por un relevo de Tailscale.
+ */
+function tailnetFacts (ts) {
+  const os = ts.os ? (OS_NAME[ts.os.toLowerCase()] || ts.os) : '—'
+  const lan = ts.endpoint && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ts.endpoint)
+  const tunnel = ts.relay ? `Por relevo (${ts.relay})` : ts.endpoint ? 'Directo' : '—'
+  const note = ts.relay
+    ? 'No hay camino directo: Tailscale lo lleva por uno de sus servidores'
+    : lan ? `También está en tu red, como ${ts.endpoint}` : ts.endpoint ? `Del otro lado: ${ts.endpoint}` : ''
+  return `
+      <div class="fact" data-fact="ts-os"><span class="label">Sistema</span><b class="selectable">${esc(os)}</b>
+        ${ts.dnsName ? `<span class="fact-note selectable">${esc(ts.dnsName)}</span>` : ''}</div>
+      <div class="fact" data-fact="ts-tunnel"><span class="label">Túnel</span><b>${esc(tunnel)}</b>
+        ${note ? `<span class="fact-note selectable">${esc(note)}</span>` : ''}</div>`
+}
+
 /* El aparato y las acciones con que se pintó el detalle que se ve. Los oyentes
    lo leen al momento del click: el detalle se pone al día en su lugar, y un
    botón que vino de un repintado viejo tiene que actuar sobre el dato nuevo. */
@@ -287,9 +309,10 @@ function buildDetail (host, opts) {
 
     <div class="detail-facts">
       <div class="fact" data-fact="ip"><span class="label">Dirección IP</span><b class="selectable">${esc(host.ip)}</b></div>
+      ${host.tailscale ? tailnetFacts(host.tailscale) : `
       <div class="fact" data-fact="mac"><span class="label">MAC</span><b class="selectable">${esc(host.mac || '—')}</b></div>
       <div class="fact" data-fact="vendor"><span class="label">Fabricante</span><b class="selectable">${esc(host.vendor || '—')}</b>
-        ${host.vendorNote ? `<span class="fact-note">${esc(host.vendorNote)}</span>` : ''}</div>
+        ${host.vendorNote ? `<span class="fact-note">${esc(host.vendorNote)}</span>` : ''}</div>`}
       ${host.model || host.upnp?.server ? `<div class="fact" data-fact="model">
         <span class="label">${host.model ? 'Modelo' : 'Se presenta como'}</span>
         <b class="selectable">${esc(host.model || host.upnp.server)}</b>

@@ -429,6 +429,19 @@ export class Radar {
     end.setAttribute('cy', ey.toFixed(1))
   }
 
+  /** Uno que resultó no estar (una entrada vieja de la tabla ARP): se apaga en su lugar. */
+  remove (ip) {
+    const i = this.pending.findIndex(p => p.ip === ip)
+    if (i > -1) this.pending.splice(i, 1)
+    const node = this.nodes.get(ip)
+    if (!node) return
+    if (this.selected === ip) { this.selected = null; this.setLeader(null) }
+    node.g.classList.add('leaving')
+    setTimeout(() => node.g.remove(), 280)
+    this.nodes.delete(ip)
+    this.#layoutTags()
+  }
+
   /** Para otro escaneo: los puntos del anterior se apagan en su lugar. */
   clear () {
     this.setLeader(null)

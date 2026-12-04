@@ -1,5 +1,5 @@
 import { hostsOf } from './interfaces.js'
-import { readArpTable } from './arp.js'
+import { readArpTable, confirmNeighbours, neighbourGone } from './arp.js'
 import { knock, pool } from './probe.js'
 import { resolveName, isJunkName } from './names.js'
 import { vendorInfo, topPorts, serviceName } from './data.js'
@@ -8,6 +8,7 @@ import { fingerprint, displayName } from './fingerprint.js'
 import { PRESETS, RISKY_PORTS } from './presets.js'
 import { nmapInfo, runNmap, buildCommand } from './nmap.js'
 import { discoverUPnP } from './ssdp.js'
+import { tailnetStatus, tailnetPing } from './tailscale.js'
 
 const SWEEP_CONCURRENCY = 128
 const PORTSCAN_CONCURRENCY = 64
@@ -30,6 +31,12 @@ export class Scanner {
     this.stopped = false
     this.hosts = new Map()
     this.controller = new AbortController()
+    /** Los que salieron de la tabla ARP de antes de empezar: pueden ser viejos. */
+    this.fromCache = new Set()
+    /** Los puertos que se miraron: la memoria solo llama "nuevo" a uno que ya se había mirado. */
+    this.probed = new Set()
+    /** No se pudo mirar la red (sin conexión, o Tailscale sin contestar): no es una foto. */
+    this.blind = false
   }
 
   stop () {
@@ -78,10 +85,24 @@ export class Scanner {
 
     try {
       await this.#phaseKnownNeighbours(scope)
-      if (ips.length) await this.#phaseSweep(ips, scope)
-      await this.#phaseArpHarvest(scope)
-      await this.#phaseEnrich()
-      await this.#phaseLatency()
+      if (scope.kind === 'mesh' && preset.scope !== 'self') {
+        // Tailscale no se barre: se le pregunta (tailscale.js).
+        await this.#phaseTailnet(scope)
+      } else {
+        if (ips.length) await this.#phaseSweep(ips, scope)
+        await this.#phaseArpHarvest(scope)
+        // La confirmación de los que solo estaban en la tabla vieja tarda unos
+        // segundos (Windows los revalida): corre a la par de la identificación.
+        let confirmed = false
+        const confirming = this.#confirmCached().finally(() => { confirmed = true })
+        await this.#phaseEnrich()
+        await this.#phaseLatency()
+        if (!confirmed && !this.stopped) {
+          this.emit({ type: 'phase', phase: 'confirm', label: 'Confirmando a los que estaban en la tabla ARP vieja' })
+        }
+        await confirming
+        this.#checkReachable(scope)
+      }
 
       if (preset.topPorts > 0) await this.#phasePortScan(preset)
       if (preset.engine === 'nmap') await this.#phaseNmap(preset, scope)
@@ -90,7 +111,14 @@ export class Scanner {
     }
 
     const hosts = [...this.hosts.values()]
-    this.emit({ type: 'done', hosts, ms: Date.now() - started, stopped: this.stopped })
+    this.emit({
+      type: 'done',
+      hosts,
+      ms: Date.now() - started,
+      stopped: this.stopped,
+      blind: this.blind,
+      probed: [...this.probed].sort((a, b) => a - b)
+    })
     return hosts
   }
 
@@ -102,6 +130,7 @@ export class Scanner {
 
     for (const [ip, entry] of table) {
       if (!this.#inScope(ip, scope)) continue
+      if (ip !== scope.address) this.fromCache.add(ip)
       const host = this.#upsert(ip, {
         mac: entry.mac,
         alive: true,
@@ -122,12 +151,76 @@ export class Scanner {
     this.emit({ type: known ? 'host:update' : 'host', host: self })
   }
 
+  /* ── 1b. Tailscale: la lista la tiene Tailscale ──────────────────────── */
+
+  async #phaseTailnet (scope) {
+    if (this.stopped) return
+    this.emit({ type: 'phase', phase: 'tailnet', label: 'Preguntándole a Tailscale quién está' })
+    const status = await tailnetStatus()
+    if (!status) {
+      this.blind = true
+      this.emit({ type: 'notice', message: 'No encuentro Tailscale en esta máquina: sin su programa no hay a quién preguntarle por la tailnet.' })
+      return
+    }
+    if (status.error) {
+      this.blind = true
+      this.emit({ type: 'notice', message: `Tailscale no contestó: ${status.error}.` })
+      return
+    }
+
+    const online = status.peers.filter(p => p.online)
+    const offline = status.peers.filter(p => !p.online)
+    this.emit({ type: 'progress', done: 0, total: online.length || 1 })
+
+    // Los conectados entran en el acto, con su nombre y su sistema; la latencia
+    // llega después, con el ping por el túnel.
+    for (const p of online) {
+      const host = this.#upsert(p.ip, {
+        alive: true,
+        via: 'tailscale',
+        name: p.name,
+        nameSource: 'Tailscale',
+        tailscale: { os: p.os, dnsName: p.dnsName, shared: p.shared }
+      })
+      this.emit({ type: 'host', host })
+    }
+
+    if (online.length) this.emit({ type: 'phase', phase: 'latency', label: `Midiendo el túnel hacia ${online.length} aparato${online.length === 1 ? '' : 's'}` })
+    let done = 0
+    await pool(online.map(p => async () => {
+      if (this.stopped) return
+      // El primero despierta el túnel (y a veces va por un relevo): se mide de
+      // nuevo y vale el mejor, como en el resto de las latencias.
+      const first = await tailnetPing(p.ip)
+      const again = first && !this.stopped ? await tailnetPing(p.ip) : null
+      const pong = again && again.ms < first.ms ? again : first
+      done++
+      this.emit({ type: 'progress', done, total: online.length })
+      if (!pong) return
+      const prev = this.hosts.get(p.ip)
+      const host = this.#upsert(p.ip, {
+        latency: pong.ms,
+        tailscale: { ...prev.tailscale, relay: pong.relay, endpoint: pong.endpoint }
+      })
+      this.emit({ type: 'host:update', host })
+    }), 6, () => {}, this.#shouldStop)
+
+    if (offline.length && !this.stopped) {
+      const names = offline.map(p => p.name)
+      this.emit({
+        type: 'notice',
+        message: `Desconectado${offline.length === 1 ? '' : 's'} de la tailnet: ${names.join(', ')}.`
+      })
+    }
+  }
+
   /* ── 2. El barrido: tocar la puerta de cada IP ────────────────────────── */
 
   async #phaseSweep (ips, scope) {
     this.emit({ type: 'phase', phase: 'sweep', label: 'Barriendo la subred' })
 
     const ports = PROBE_PORTS.slice(0, 6)
+    for (const p of ports) this.probed.add(p)
     const jobs = []
     let done = 0
 
@@ -185,6 +278,42 @@ export class Scanner {
       })
       this.emit({ type: known ? 'host:update' : 'host', host })
     }
+  }
+
+  /* ── 3b. Los de la tabla vieja: ¿siguen estando? ──────────────────────── */
+
+  /**
+   * Lo que se leyó de la tabla ARP antes de barrer puede ser viejo: Windows
+   * recuerda por mucho tiempo a un vecino que se fue. Si además no contestó
+   * por TCP, lo único que lo sostiene es esa entrada, así que se espera a que
+   * Windows termine de revalidarla (arp.js). El que resulta ido, se va.
+   */
+  async #confirmCached () {
+    const doubtful = [...this.fromCache].filter(ip => this.hosts.get(ip)?.via === 'arp')
+    if (!doubtful.length || this.stopped) return
+    const states = await confirmNeighbours(doubtful)
+    if (!states || this.stopped) return
+    for (const ip of doubtful) {
+      if (!neighbourGone(states.get(ip))) continue
+      // Contestó por otro lado mientras tanto (UPnP, un nombre por NetBIOS)? Se queda.
+      const h = this.hosts.get(ip)
+      if (!h || h.via !== 'arp' || h.ports?.length) continue
+      this.hosts.delete(ip)
+      this.emit({ type: 'host:gone', ip })
+    }
+  }
+
+  /**
+   * Una red donde no contestó nadie, ni el router, es una red que no se pudo
+   * mirar (el Wi-Fi caído, o la compu recién despierta). Ese barrido no es una
+   * foto de la red: guardado, diría que faltan todos.
+   */
+  #checkReachable (scope) {
+    if (this.stopped || scope.custom) return
+    const others = [...this.hosts.values()].filter(h => !h.isSelf)
+    if (others.length) return
+    this.blind = true
+    this.emit({ type: 'notice', message: `No contestó nadie en ${scope.cidr}, ni el router. ¿Está conectada la red? Este barrido no se guarda en el historial.` })
   }
 
   /* ── 4. Ponerle nombre y cara a cada uno ──────────────────────────────── */
@@ -269,6 +398,7 @@ export class Scanner {
       ? [...new Set([...RISKY_PORTS, ...(await topPorts(preset.topPorts))])]
       : await topPorts(preset.topPorts)
 
+    for (const p of list) this.probed.add(p)
     const targets = [...this.hosts.values()].filter(h => h.alive)
     this.emit({
       type: 'phase',
@@ -281,14 +411,21 @@ export class Scanner {
       const found = new Map(h.ports.map(p => [p.port, p]))
 
       const jobs = list.map(port => () => knock(h.ip, port, 900))
-      await pool(jobs, PORTSCAN_CONCURRENCY, async (res) => {
+      // El nombre del servicio se busca de forma asíncrona: se espera a todos
+      // antes de seguir, o el último puerto abierto llegaba después del `done`.
+      const naming = []
+      await pool(jobs, PORTSCAN_CONCURRENCY, (res) => {
         if (res.state !== 'open' || found.has(res.port)) return
-        found.set(res.port, describePort(res.port, await serviceName(res.port)))
-        const host = this.#upsert(h.ip, {
-          ports: [...found.values()].sort((a, b) => a.port - b.port)
-        })
-        this.emit({ type: 'host:update', host })
+        found.set(res.port, null)
+        naming.push(serviceName(res.port).then(name => {
+          found.set(res.port, describePort(res.port, name))
+          const host = this.#upsert(h.ip, {
+            ports: [...found.values()].filter(Boolean).sort((a, b) => a.port - b.port)
+          })
+          this.emit({ type: 'host:update', host })
+        }))
       }, this.#shouldStop)
+      await Promise.all(naming)
     }
   }
 
@@ -313,7 +450,9 @@ export class Scanner {
     if (!targets.length) return
 
     const command = buildCommand(preset, targets.join(' '))
-    const args = [...command.parts.map(p => p.flag.split(' ')).flat(), '-oX', '-', ...targets]
+    // --stats-every: sin eso nmap no informa su avance y la barra se queda quieta
+    // durante minutos. No va en el comando que se muestra: es cosa de la barra.
+    const args = [...command.parts.map(p => p.flag.split(' ')).flat(), '--stats-every', '2s', '-oX', '-', ...targets]
 
     // El panel tiene que mostrar el comando que se corre de verdad, no el que
     // habíamos previsto antes de saber quién estaba vivo.

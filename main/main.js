@@ -246,10 +246,12 @@ async function startScan ({ presetId, target, watch = false, single = null }) {
         evt.host = session.annotate(evt.host)
       }
       if (evt.type === 'done') {
+        session.present(evt.hosts)
         evt.hosts = evt.hosts.map(h => session.annotate(h))
         // Uno solo: anotado sí, guardado no.
         if (single) return send('scan:event', evt)
-        finishing = session.commit(evt.hosts, { preset: preset.id, complete: !evt.stopped })
+        // Uno que no pudo mirar la red (sin conexión) no es una foto: no se compara.
+        finishing = session.commit(evt.hosts, { preset: preset.id, complete: !evt.stopped && !evt.blind, probed: evt.probed })
           .then(diff => { send('scan:event', { type: 'diff', ...diff }); return diff })
           .catch(err => { send('scan:event', { type: 'notice', message: `No se pudo guardar la memoria de la red: ${err.message}` }); return null })
           .finally(() => send('scan:event', evt))
