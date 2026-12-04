@@ -1386,7 +1386,13 @@
   animation: rise var(--t-base) var(--ease) both;
 }
 .about-status-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.about-status small { font-size: 11px; color: var(--text-3); overflow-wrap: anywhere; }
+/* La línea de abajo guarda su renglón aunque esté vacía (mientras busca no
+   tiene nada que decir) y nunca pasa de uno: un error largo se corta con
+   puntos suspensivos y entero va en el tooltip. Así la caja mide lo mismo en
+   todas las fases. */
+.about-status small { font-size: 11px; color: var(--text-3); min-height: 1lh; }
+.about-status-line { display: flex; align-items: center; min-width: 0; }
+.about-status-line [data-text] { min-width: 0; }
 .about-status.error { color: var(--warn); }
 .about-status.error small { color: var(--text-2); }
 .about-status .progress { margin: 6px 0 2px; }
@@ -1409,6 +1415,7 @@
 /* Mientras busca o descarga, el mismo punto que late en la fase del escaneo. */
 .about-status.live .about-status-text > span::after {
   content: '';
+  flex-shrink: 0;
   display: inline-block;
   width: 5px; height: 5px;
   margin-left: 6px;

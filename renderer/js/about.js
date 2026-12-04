@@ -36,7 +36,13 @@ export function formatBytes (n) {
   return `${mb.toLocaleString('es', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`
 }
 
-/** Traduce la fase del updater a lo que se le dice a una persona. */
+/**
+ * Traduce la fase del updater a lo que se le dice a una persona.
+ *
+ * Cada frase entra en un renglón al lado del botón (~140 px): la caja mide lo
+ * mismo en todas las fases. Si alguna se alarga, se corta con puntos
+ * suspensivos en vez de pasar a dos renglones.
+ */
 function describe (u) {
   const dev = u.reason === 'dev'
   switch (u.phase) {
@@ -45,19 +51,19 @@ function describe (u) {
     case 'up-to-date':
       return { text: 'Estás al día.', sub: u.checkedAt ? `revisado ${timeAgo(u.checkedAt)}` : '', action: 'check' }
     case 'available':
-      return { text: `Hay una versión nueva: ${u.next}.`, sub: 'Se está descargando en segundo plano.', live: true, action: null }
+      return { text: `Versión nueva: ${u.next}`, sub: 'Se descarga sola.', live: true, action: null }
     case 'downloading': {
       const pct = Math.round(u.progress || 0)
       const speed = u.speed ? ` · ${formatBytes(u.speed)}/s` : ''
       return { text: `Descargando ${u.next || ''}`.trim(), sub: `${pct} %${speed}`, progress: pct, live: true, action: null }
     }
     case 'ready':
-      return { text: `${u.next} lista para instalar.`, sub: 'Se instala sola al cerrar, o ahora si reiniciás.', action: 'install' }
+      return { text: `${u.next} está lista.`, sub: 'Se instala sola al cerrar.', action: 'install' }
     case 'error':
       return { text: 'No se pudo buscar.', sub: u.error || '', action: 'check', error: true }
     default:
       return dev
-        ? { text: 'En desarrollo no se buscan actualizaciones.', action: null }
+        ? { text: 'En desarrollo.', sub: 'No se buscan versiones.', action: null }
         : { text: 'Todavía no se buscó.', action: 'check' }
   }
 }
@@ -147,8 +153,8 @@ export function installAbout ({ button, bridge, getInfo }) {
       box.className = 'about-status'
       box.innerHTML =
         `<div class="about-status-text">` +
-        `<span class="about-status-line"><span class="selectable" data-text></span></span>` +
-        `<small class="selectable" data-sub></small>` +
+        `<span class="about-status-line"><span class="selectable swap swap-truncate" data-text></span></span>` +
+        `<small class="selectable swap swap-truncate" data-sub></small>` +
         `<div class="progress"><i></i></div>` +
         `</div>` +
         `<button class="btn btn-small" type="button" data-action>${celdaHTML(ACTIONS.map(a => a.html))}</button>`
@@ -185,6 +191,8 @@ export function installAbout ({ button, bridge, getInfo }) {
       sub.__mode = 'text'
       swapText(sub, d.sub || '')
     }
+    if (d.error && d.sub) sub.dataset.tip = d.sub
+    else delete sub.dataset.tip
     const bar = box.querySelector('.progress')
     bar.classList.toggle('on', d.progress != null)
     bar.querySelector('i').style.transform = `scaleX(${(d.progress ?? 0) / 100})`
