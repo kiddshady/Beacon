@@ -1,6 +1,6 @@
 import { icon } from './icons.js'
 import { hostName, timeAgo, formatDate, afterExit } from './ui.js'
-import { reconcile, swap, swapText, blinkTo, roll } from './motion.js'
+import { reconcile, swap, swapText, blinkTo, roll, celda, celdaHTML, unfold, fold } from './motion.js'
 
 /** Traduce el tipo de aparato a algo que se lee, no a una clave interna. */
 const KIND_LABEL = {
@@ -279,10 +279,10 @@ function buildDetail (host, opts) {
 
     <div class="detail-actions">
       ${onDeepen && !host.isSelf ? `<button class="btn btn-small${deepening ? ' busy' : ''}" data-act="deepen" ${deepening ? 'disabled' : ''}
-        data-tip="Escaneo profundo solo de este aparato: 200 puertos y, con nmap, versión de cada servicio y sistema operativo">${icon('radar')}${deepening ? 'Profundizando…' : 'Profundizar'}</button>` : ''}
+        data-tip="Escaneo profundo solo de este aparato: 200 puertos y, con nmap, versión de cada servicio y sistema operativo">${celdaHTML([`${icon('radar')}Profundizar`, `${icon('radar')}Profundizando…`], deepening ? 1 : 0)}</button>` : ''}
       ${panel ? `<button class="btn btn-small" data-act="open" data-tip="${esc(panel)}">${icon('external')}Abrir panel</button>` : ''}
-      ${host.mac && !host.isSelf ? `<button class="btn btn-small" data-act="wake" data-tip="Manda el paquete mágico de Wake-on-LAN al broadcast de la red">${icon('power')}Despertar</button>` : ''}
-      <button class="btn btn-small" data-act="copy" data-tip="Copiar la IP">${icon('copy')}${esc(host.ip)}</button>
+      ${host.mac && !host.isSelf ? `<button class="btn btn-small" data-act="wake" data-tip="Manda el paquete mágico de Wake-on-LAN al broadcast de la red">${celdaHTML([`${icon('power')}Despertar`, `${icon('check')}Enviado`, `${icon('alert')}No salió`])}</button>` : ''}
+      <button class="btn btn-small" data-act="copy" data-tip="Copiar la IP">${celdaHTML([`${icon('copy')}${esc(host.ip)}`, `${icon('check')}Copiada`])}</button>
     </div>
 
     <div class="detail-facts">
@@ -347,7 +347,7 @@ function buildDetail (host, opts) {
   act('copy', (e) => {
     const r = refOf(e.currentTarget)
     r.opts.onCopy?.(r.host.ip)
-    flash(e.currentTarget, `${icon('check')}Copiada`)
+    flash(e.currentTarget, 1)
   })
   act('wake', async (e) => {
     const btn = e.currentTarget
@@ -355,9 +355,9 @@ function buildDetail (host, opts) {
     btn.disabled = true
     try {
       await r.opts.onWake?.(r.host)
-      flash(btn, `${icon('check')}Enviado`)
+      flash(btn, 1)
     } catch {
-      flash(btn, `${icon('alert')}No salió`)
+      flash(btn, 2)
     }
   })
   return wrap
@@ -407,11 +407,11 @@ function patchDetail (old, nu) {
       btn.disabled = fresh.disabled
       btn.dataset.tip = fresh.dataset.tip
       btn.classList.toggle('busy', fresh.classList.contains('busy'))
-      const label = fresh.innerHTML
-      // El que está confirmando lo que hizo («Copiada») vuelve al rótulo nuevo cuando termina.
-      if (btn.classList.contains('flash')) { btn.__label = label; return }
-      if ((btn.__label ?? btn.innerHTML) !== label) { btn.classList.add('swap-row'); swap(btn, label, { size: true }) }
-      btn.__label = label
+      // Cada botón lleva todos sus rótulos en su celda: se prende el que toca
+      // (Profundizar → Profundizando…) y el botón no cambia de ancho. El que
+      // está confirmando lo que hizo («Copiada») vuelve a su rótulo cuando termina.
+      const on = [...(fresh.querySelector('.celda')?.children || [])].findIndex(c => !c.hidden)
+      if (on >= 0 && !btn.classList.contains('flash')) celda(btn, on)
     }
   })
 
@@ -436,7 +436,8 @@ function patchDetail (old, nu) {
       if ((row.__html ?? row.innerHTML) !== html) {
         row.replaceChildren(...it.node.childNodes)   // con sus oyentes
         row.__html = html
-        row.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 240, easing: 'ease-out' })
+        // Un destello que baja y vuelve, sin saltar de entrada a media luz.
+        row.animate([{ opacity: 1 }, { opacity: 0.45, offset: 0.35 }, { opacity: 1 }], { duration: 320, easing: 'cubic-bezier(.33, 1, .68, 1)' })
       }
     }
   })
@@ -469,6 +470,7 @@ function editAlias (wrap, host, onAlias) {
     afterExit(input, () => {
       input.replaceWith(h2)
       name.classList.remove('editing')
+      h2.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(.33, 1, .68, 1)' })
     }, { event: 'transitionend', property: 'opacity', ms: 300 })
     if (save && value !== (host.alias || '')) onAlias(host, value)
   }
@@ -481,6 +483,8 @@ function editAlias (wrap, host, onAlias) {
 
   name.classList.add('editing')
   h2.replaceWith(input)
+  // El campo se enciende en el lugar del título, que ocupa justo.
+  input.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'cubic-bezier(.33, 1, .68, 1)' })
   input.focus()
   input.select()
 }
@@ -496,6 +500,7 @@ export function renderNotice (container, message) {
   div.dataset.message = message
   div.innerHTML = `${icon('alert')}<span class="selectable">${esc(message)}</span>`
   container.prepend(div)
+  unfold(div)
 }
 
 /**
@@ -511,22 +516,25 @@ export function renderUpdateNotice (container, { next, onInstall }) {
     `${icon('update')}` +
     `<span class="selectable">Beacon <b class="mono">${esc(next)}</b> ya está descargada. ` +
     `Se instala sola al cerrar, o ahora mismo si querés.</span>` +
-    `<button class="btn btn-small" type="button">Reiniciar</button>`
+    `<button class="btn btn-small" type="button">${celdaHTML(['Reiniciar', 'Reiniciando…'])}</button>`
 
   const btn = div.querySelector('button')
   btn.addEventListener('click', () => {
     btn.disabled = true
-    btn.textContent = 'Reiniciando…'
+    celda(btn, 1)
     onInstall()
   })
   container.prepend(div)
+  unfold(div)
 }
 
-/** Quita un aviso animando su salida, en vez de arrancarlo del DOM. */
+/**
+ * Quita un aviso: primero se apaga en su lugar y recién después su caja se
+ * cierra, así la lista de abajo sube acompañando en vez de saltar.
+ */
 export function dismissNotice (node) {
-  if (!node || node.classList.contains('closing')) return
-  node.classList.add('closing')
-  afterExit(node, () => node.remove())
+  if (!node) return
+  fold(node)
 }
 
 /**
@@ -559,21 +567,21 @@ export function renderDiffNotice (container, diff) {
   div.dataset.kind = 'diff'
   div.innerHTML = `${icon('radar')}<span class="selectable">${esc(message)}</span>`
   container.prepend(div)
+  unfold(div)
 }
 
 /**
- * Un botón que confirma lo que hizo y vuelve a ser lo que era. El rótulo se
- * releva en su lugar, y el ancho viaja: cambiarlo por innerHTML lo hacía
- * saltar de un cuadro al otro, de ida y de vuelta.
+ * Un botón que confirma lo que hizo y vuelve a ser lo que era. Sus rótulos
+ * viven en la misma celda (Copiar ↔ Copiada): se cruzan en su lugar y el
+ * botón no cambia de ancho, ni empuja a sus vecinos de fila.
  */
-function flash (btn, html, ms = 1500) {
-  if (btn.__label == null) btn.__label = btn.innerHTML
-  btn.classList.add('swap-row', 'flash')
-  swap(btn, html, { size: true })
+function flash (btn, i, ms = 1500) {
+  btn.classList.add('flash')
+  celda(btn, i)
   clearTimeout(btn.__flash)
   btn.__flash = setTimeout(() => {
     btn.classList.remove('flash')
-    swap(btn, btn.__label, { size: true })
+    celda(btn, 0)
     btn.disabled = false
   }, ms)
 }

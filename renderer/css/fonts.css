@@ -7,7 +7,22 @@
    dist, que es lo que empaqueta electron-builder. Los rangos son los del paquete
    original: si un carácter cae fuera, sale entero de la fuente de respaldo.
    Solo hay 400 y 500: un 600 en mono lo falsea el navegador engordando el trazo.
+
+   La interfaz va en Inter 4.001 variable (pesos 100 a 900 y tamaño óptico 14 a
+   32), la misma de Rad: un solo archivo cubre todos los pesos, y el tamaño
+   óptico va solo (a 12-13 px usa el corte de texto, más abierto). Sin itálica:
+   Beacon no la usa. Licencia SIL OFL 1.1, en licenses/Inter-LICENSE.txt.
+   font-display: block y no swap: si la fuente entrara después de pintar, toda
+   la interfaz saltaría de forma. Es local y carga enseguida.
    ══════════════════════════════════════════════════════════════════════════ */
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url('../fonts/inter-opsz-wght-normal.woff2') format('woff2-variations');
+}
 
 @font-face {
   font-family: 'Roboto Mono';

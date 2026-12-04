@@ -58,7 +58,7 @@
 
 .brand-name {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 550;
   letter-spacing: .24em;
   color: var(--text);
 }
@@ -167,7 +167,7 @@
 }
 .scope[disabled] { opacity: .35; }
 
-.scope b { font-size: 12px; font-weight: 600; }
+.scope b { font-size: 12px; font-weight: 550; }
 .scope span { font-size: 10px; color: var(--text-3); font-family: var(--mono); }
 .scope[aria-pressed='true'] span { color: var(--text-2); }
 
@@ -199,7 +199,8 @@
   transition: color var(--t-fast) var(--ease-soft);
 }
 .scope-input input::placeholder { color: var(--text-4); font-family: var(--mono); }
-.scope-input input.invalid { color: var(--danger); animation: nudge .35s var(--ease) both; }
+.scope-input input.invalid { color: var(--danger); }
+.scope-input:has(input.invalid) { animation: nudge 700ms var(--ease-soft); }
 
 /* Presets: un control segmentado. La pista es un pozo y el elegido es una
    hoja chica que flota adentro. El margen automático lo pega a la derecha. */
@@ -357,8 +358,15 @@
   dominant-baseline: central;
 }
 
-/* Puntos */
-.host-node { cursor: pointer; }
+/* Puntos. Cada uno es un grupo que se ubica con transform: cuando llega su
+   latencia (o cambia), viaja a su anillo nuevo en vez de saltar; y al limpiar
+   el radar para otro escaneo se apaga en su lugar. */
+.host-node {
+  cursor: pointer;
+  transition: transform var(--t-slow) var(--ease), opacity var(--t-base) var(--ease-both);
+}
+.host-node.leaving { opacity: 0; pointer-events: none; }
+.host-node .tag-pos { transition: transform var(--t-slow) var(--ease); }
 .host-node .halo {
   fill: none;
   stroke: var(--sig);
@@ -399,7 +407,9 @@
   stroke-width: 5px;
   stroke-linejoin: round;
   opacity: 0;
-  transition: opacity var(--t-base) var(--ease-soft), fill var(--t-base) var(--ease-soft);
+  /* El peso también se transiciona: Inter es variable y el 550 del elegido
+     llega en vez de saltar. */
+  transition: opacity var(--t-base) var(--ease-soft), fill var(--t-base) var(--ease-soft), font-weight var(--t-base) var(--ease-soft);
   pointer-events: none;
 }
 
@@ -407,7 +417,7 @@
 .host-node:hover .dot { filter: drop-shadow(0 0 12px var(--sig)); }
 .host-node:hover .tag { opacity: 1; fill: var(--text); }
 .host-node.selected .dot { fill: #effff6; filter: drop-shadow(0 0 14px var(--sig)); }
-.host-node.selected .tag { opacity: 1; fill: var(--text); font-weight: 600; }
+.host-node.selected .tag { opacity: 1; fill: var(--text); font-weight: 550; }
 
 .host-node.risk-warn .dot { fill: var(--warn); filter: drop-shadow(0 0 6px var(--warn-glow)); }
 .host-node.risk-warn .halo { stroke: var(--warn); }
@@ -445,7 +455,7 @@
 .radar-empty svg { width: 44px; height: 44px; color: var(--sig); opacity: .55; margin-bottom: 6px; filter: drop-shadow(0 0 8px var(--sig-glow)); }
 .radar-empty p { margin: 0; font-size: 13px; color: var(--text-2); }
 .radar-empty .hint { font-size: 12px; color: var(--text-3); }
-.radar-empty strong { color: var(--text); font-weight: 600; }
+.radar-empty strong { color: var(--text); font-weight: 550; }
 .radar-empty.gone { opacity: 0; transform: scale(.94); pointer-events: none; }
 
 .radar-legend {
@@ -462,8 +472,9 @@
   gap: 6px;
   font-size: 11px;
   color: var(--text-3);
-  opacity: 0;
-  animation: rise var(--t-slow) var(--ease) forwards;
+  /* Sin `opacity: 0` de base: reconcile() le cancela esta entrada para correr
+     la suya, y con la base en 0 el ítem quedaba invisible para siempre. */
+  animation: rise var(--t-slow) var(--ease) both;
 }
 .legend-item i {
   width: 7px;
@@ -522,13 +533,17 @@
   transition: opacity var(--t-base) var(--ease-soft);
 }
 .progress.on { opacity: 1; }
+/* La barra avanza por transform y no por width: va por el compositor y no
+   rehace el layout de la hoja con cada dato del escaneo. */
 .progress i {
   display: block;
   height: 100%;
-  width: 0;
+  width: 100%;
   background: var(--sig);
   box-shadow: 0 0 8px var(--sig-glow);
-  transition: width var(--t-base) var(--ease);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--t-base) var(--ease);
 }
 
 .phase {
@@ -641,11 +656,11 @@
   transition:
     background var(--t-fast) var(--ease-soft),
     box-shadow var(--t-base) var(--ease),
-    transform var(--t-fast) var(--ease-soft);
+    opacity var(--t-base) var(--ease-soft);
   animation: rise var(--t-slow) var(--ease) both;
 }
 .host-card:hover { background: var(--s3); box-shadow: inset 0 1px 0 var(--edge-lit), inset 0 0 0 1px var(--line-2), var(--e1); }
-.host-card:active { transform: scale(.99); }
+.host-card:active { background: var(--s2); }
 .host-card[aria-pressed='true'] {
   background: var(--s3);
   box-shadow: inset 0 1px 0 var(--edge-lit), inset 0 0 0 1px var(--line-3), var(--e2);
@@ -662,7 +677,7 @@
   box-shadow: inset 0 0 0 1px var(--line);
 }
 .host-card.ghost:hover { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
-.host-card.ghost:active { transform: none; }
+.host-card.ghost:active { background: transparent; }
 .host-card.ghost .host-icon { color: var(--text-3); }
 .ghost-head { padding: 10px 4px 6px; }
 
@@ -741,13 +756,14 @@
 }
 .pill.warn { background: var(--warn-wash); color: var(--warn); }
 .pill.phosphor { background: var(--sig-wash); color: var(--sig); }
-.pill.new { background: var(--sig); color: var(--bg); font-family: var(--font); font-weight: 600; letter-spacing: .04em; }
+.pill.new { background: var(--sig); color: var(--bg); font-family: var(--font); font-weight: 550; letter-spacing: .04em; }
 
 /* ── Inspector ─────────────────────────────────────────────────────────────
    El detalle de un aparato, en una hoja que flota sobre el radar del lado
    contrario a su punto. Vive en la misma celda del grid que el radar, pero
-   absoluta: no le quita lugar, lo tapa, y lo tapado se esmerila. Entra
-   deslizándose desde el lado del punto; el blur ya viene puesto. */
+   absoluta: no le quita lugar, lo tapa, y lo tapado se esmerila. Se
+   enciende en su lugar con el blur ya puesto, y cuando le cambia el
+   contenido su alto viaja (glideSize, en inspector.js). */
 
 .inspector {
   /* Las dos puntas explícitas: en un hijo absoluto del grid, un final `auto`
@@ -765,14 +781,17 @@
   display: flex;
   flex-direction: column;
   opacity: 0;
-  transform: translateX(var(--from)) scale(.985);
   pointer-events: none;
-  transition: opacity var(--t-base) var(--ease-soft), transform var(--t-slow) var(--ease);
+  /* La salida más corta que la entrada, y en in-out: si cambia de lado, la
+     del otro lado está esperando. */
+  transition: opacity var(--t-out) var(--ease-both);
 }
 .inspector[hidden] { display: none; }
-.inspector[data-side='right'] { right: var(--gap); --from: -14px; transform-origin: left center; }
-.inspector[data-side='left']  { left: var(--gap);  --from: 14px;  transform-origin: right center; }
-.inspector.on { opacity: 1; transform: none; pointer-events: auto; }
+.inspector[data-side='right'] { right: var(--gap); }
+.inspector[data-side='left']  { left: var(--gap); }
+/* Se enciende en su lugar, sin deslizarse: es vidrio, y una hoja con blur que
+   se mueve deja ver el desenfoque recalculándose en el canto. */
+.inspector.on { opacity: 1; pointer-events: auto; transition: opacity var(--t-slow) var(--ease-soft); }
 
 .inspector-close {
   position: absolute;
@@ -825,7 +844,7 @@
 .detail-title h2 {
   margin: 0;
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 550;
   letter-spacing: var(--track-tight);
   color: var(--text);
   white-space: nowrap;
@@ -857,7 +876,7 @@
   color: var(--text);
   font: inherit;
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 550;
   letter-spacing: var(--track-tight);
   box-shadow: inset 0 0 0 1px var(--line-2);
   outline: none;
@@ -1030,26 +1049,27 @@
 
 /* ── Avisos ────────────────────────────────────────────────────────────── */
 
-/* Los avisos viven fuera del scroll: la lista se redibuja seguido y se los llevaría puestos. */
-.notices:not(:empty) { padding: 10px 12px 2px; }
+/* Los avisos viven fuera del scroll: la lista se redibuja seguido y se los
+   llevaría puestos. Cada aviso trae su propio margen, y no el contenedor: un
+   relleno que aparecía con el primer aviso (:not(:empty)) bajaba todo de golpe.
+   Entrar y salir lo manejan unfold() y fold() en motion.js: la caja se abre y
+   el aviso se enciende, o se apaga y recién ahí se cierra. */
+.notices { padding-inline: 12px; }
 
 .notice {
   display: flex;
   align-items: flex-start;
   gap: 9px;
   padding: 10px 12px;
-  margin-bottom: 8px;
+  margin-top: 10px;
   border-radius: var(--r);
   background: var(--warn-wash);
   box-shadow: inset 0 0 0 1px var(--warn-line);
   color: var(--warn);
   font-size: 12px;
   line-height: 1.45;
-  animation: rise var(--t-base) var(--ease) both;
 }
 .notice svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 1px; }
-
-.notice.closing { animation: sink var(--t-base) var(--ease-in) both; }
 
 /* Novedades entre escaneos: información, no alarma. */
 .notice.diff { background: var(--s2); color: var(--text-2); box-shadow: var(--sheet); }
@@ -1064,7 +1084,7 @@
 }
 .notice.update svg { color: var(--sig); margin-top: 0; }
 .notice.update span { flex: 1; }
-.notice.update b { color: var(--text); font-weight: 600; }
+.notice.update b { color: var(--text); font-weight: 550; }
 .notice.update .btn { flex-shrink: 0; }
 
 /* ── Popover (vigilancia, exportar) ────────────────────────────────────────
@@ -1140,12 +1160,12 @@
 }
 .export-row:hover { background: var(--wash-2); }
 .export-row[disabled] { opacity: .4; pointer-events: none; }
-.export-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.export-title { font-size: 12.5px; font-weight: 550; color: var(--text); }
 .export-blurb { font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
 .notice .btn { flex-shrink: 0; margin-left: auto; }
 
 .watch-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.watch-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.watch-title { font-size: 13px; font-weight: 550; color: var(--text); }
 
 .watch-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 12px; color: var(--text-2); }
 .watch-row-label { flex-shrink: 0; }
@@ -1247,7 +1267,7 @@
 .hist-head:hover { background: var(--wash-1); }
 .hist-when { color: var(--text); font-weight: 500; white-space: nowrap; }
 .hist-meta { color: var(--text-3); white-space: nowrap; }
-.hist-meta b { color: var(--text); font-weight: 600; }
+.hist-meta b { color: var(--text); font-weight: 550; }
 .hist-changes { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
 .hist-chip {
   padding: 1px 7px;
@@ -1289,19 +1309,32 @@
 /* ── Diálogos (acerca de, historial) ───────────────────────────────────────
    El velo ES vidrio: esmerila el radar entero detrás del diálogo. */
 
+/* El velo es un ::before y no el contenedor: con el contenedor fundiéndose, el
+   diálogo de adentro (vidrio) no esmerilaba nada hasta que el fundido llegaba
+   a 1, y ahí se prendía de golpe. Con cualquier opacidad < 1 en un ancestro el
+   backdrop-filter se apaga (UmbroSys 1.19.4). Ahora el velo y el diálogo se
+   funden cada uno con su propia opacidad, que no apaga el vidrio. */
 .overlay {
   position: fixed;
   inset: 0;
   z-index: 9000;
   display: grid;
   place-items: center;
+}
+.overlay::before {
+  content: '';
+  position: absolute;
+  inset: 0;
   background: rgb(2 4 4 / .5);
   backdrop-filter: blur(8px) saturate(120%);
   opacity: 0;
   transition: opacity var(--t-slow) var(--ease-soft);
 }
-.overlay.on { opacity: 1; }
-.overlay.closing { opacity: 0; transition-timing-function: var(--ease-in); }
+.overlay.on::before { opacity: 1; }
+.overlay.closing::before { opacity: 0; transition: opacity var(--t-base) var(--ease-both); }
+.overlay.closing { pointer-events: none; }
+/* Uno que releva a otro: los dos velos se cruzan y la suma no destella. */
+.overlay.is-after::before { transition-duration: var(--t-base); }
 
 .about {
   width: min(420px, calc(100vw - 32px));
@@ -1311,7 +1344,8 @@
   backdrop-filter: var(--glass-heavy);
   box-shadow: var(--sheet), var(--e4);
   outline: none;
-  animation: pop-in var(--t-slow) var(--ease) both;
+  position: relative;
+  animation: pop-in var(--t-slow) var(--ease-soft) both;
 }
 /* El que releva a otro diálogo entra cuando el de abajo ya va por la mitad
    de su salida; y el que se va, con alguien esperando, baja parejo (in-out). */
@@ -1326,7 +1360,7 @@
 }
 .about-head .brand svg { width: 20px; height: 20px; }
 .about-title { display: flex; align-items: baseline; gap: 8px; flex: 1; }
-.about-title b { font-size: 13px; font-weight: 600; letter-spacing: .22em; color: var(--text); }
+.about-title b { font-size: 13px; font-weight: 550; letter-spacing: .22em; color: var(--text); }
 .about-title span { font-size: 11.5px; color: var(--text-3); }
 
 .about-blurb {
@@ -1358,14 +1392,18 @@
 .about-status .progress { margin: 6px 0 2px; }
 .about-status .btn {
   flex-shrink: 0;
-  max-width: 220px;
-  transition: opacity var(--t-base) var(--ease-soft), max-width var(--t-slow) var(--ease),
-              padding var(--t-slow) var(--ease), margin var(--t-slow) var(--ease),
+  transition: opacity var(--t-base) var(--ease-soft) 60ms, visibility 0s,
               background var(--t-fast) var(--ease-soft), color var(--t-fast) var(--ease-soft);
 }
-/* Sin acción (buscando, descargando) el botón se pliega: no desaparece de golpe. */
-.about-status .btn.hidden { opacity: 0; max-width: 0; padding-inline: 0; margin-left: -12px; overflow: hidden; pointer-events: none; }
-.about-status small:empty { display: none; }
+/* Sin acción (buscando, descargando) el botón se apaga en su lugar y guarda
+   su hueco. Antes se plegaba a ancho 0 y el texto de al lado se estiraba y se
+   volvía a encoger con cada cambio de fase. */
+.about-status .btn.hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--t-out) var(--ease-both), visibility 0s linear var(--t-out);
+}
 .about-status .btn svg { width: 13px; height: 13px; }
 
 /* Mientras busca o descarga, el mismo punto que late en la fase del escaneo. */

@@ -244,16 +244,23 @@ export class Radar {
     // Y el anillo fino crece con los puertos abiertos: más grande, más expuesto.
     const ports = el('circle', { class: 'ports', r: 0 })
     const dot = el('circle', { class: 'dot', r: host.isGateway ? 13 : 9 })
-    const tag = el('text', { class: 'tag' })
+    // Todo se dibuja alrededor de (0, 0) y el grupo se ubica con transform: así
+    // el punto entero viaja a su anillo nuevo cuando cambia su latencia. La
+    // etiqueta va en su propio grupo, que se corre cuando hay que esquivar otra.
+    const tagPos = el('g', { class: 'tag-pos' })
+    const tag = el('text', { class: 'tag', x: 0, y: 0 })
+    tagPos.append(tag)
 
-    g.append(halo, halo2, ring, ports, dot, tag)
-    this.hostsG.appendChild(g)
+    g.append(halo, halo2, ring, ports, dot, tagPos)
 
-    const node = { g, halo, halo2, ring, ports, dot, tag, host }
+    const node = { g, halo, halo2, ring, ports, dot, tag, tagPos, host }
     this.nodes.set(host.ip, node)
 
+    // El lugar se pone ANTES de entrar al DOM: si no, el primer cuadro lo
+    // dibujaba en (0, 0) y viajaba desde la esquina hasta su lugar.
     this.#position(node)
     this.#style(node)
+    this.hostsG.appendChild(g)
 
     g.addEventListener('click', () => this.onSelect?.(node.host))
     g.addEventListener('mouseenter', (e) => {
@@ -275,7 +282,7 @@ export class Radar {
   }
 
   #position (node) {
-    const { host, halo, halo2, ring, ports, dot, tag } = node
+    const { host, g } = node
     const a = angleFor(host.ip)
     const r = radiusFor(host)
     const x = CX + Math.cos(a) * r
@@ -283,14 +290,37 @@ export class Radar {
 
     node.x = x
     node.y = y
-
-    for (const c of [halo, halo2, ring, ports, dot]) { c.setAttribute('cx', x); c.setAttribute('cy', y) }
-    tag.setAttribute('x', x)
-    // La etiqueta del centro va arriba; si fuera abajo chocaría con el primer anillo.
-    tag.setAttribute('y', host.isSelf ? y - 24 : y + 28)
-    tag.textContent = shortLabel(host)
+    g.style.transform = `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px)`
+    this.#label(node, shortLabel(host))
 
     this.#layoutTags()
+  }
+
+  /**
+   * El nombre de un punto que ya se ve cambia con un parpadeo corto (se
+   * resolvió su nombre, le pusieron un alias), no de un cuadro al otro. Si
+   * llegan varios seguidos, queda el último.
+   */
+  #label (node, text) {
+    const { tag, tagPos, g } = node
+    if (tag.textContent === text && !tagPos.__next) return
+    if (!g.isConnected || !g.classList.contains('shown') || !tag.textContent) { tag.textContent = text; return }
+    tagPos.__next = text
+    if (tagPos.__blink) return
+    const out = tagPos.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' })
+    tagPos.__blink = out
+    let done = false
+    const back = () => {
+      if (done) return
+      done = true
+      tag.textContent = tagPos.__next
+      tagPos.__next = null
+      tagPos.__blink = null
+      out.cancel()
+      tagPos.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(.33, 1, .68, 1)' })
+    }
+    out.finished.then(back, () => {})
+    setTimeout(back, 260)
   }
 
   /**
@@ -311,7 +341,9 @@ export class Radar {
         y += LABEL_GAP_Y
       }
 
-      node.tag.setAttribute('y', y)
+      // La etiqueta del centro va arriba; si fuera abajo chocaría con el primer
+      // anillo. El corrimiento es relativo al punto, y viaja si cambia.
+      node.tagPos.style.transform = `translateY(${(y - node.y).toFixed(2)}px)`
       placed.push({ x: node.x, y })
     }
   }
@@ -397,9 +429,13 @@ export class Radar {
     end.setAttribute('cy', ey.toFixed(1))
   }
 
+  /** Para otro escaneo: los puntos del anterior se apagan en su lugar. */
   clear () {
     this.setLeader(null)
-    this.hostsG.replaceChildren()
+    for (const { g } of this.nodes.values()) {
+      g.classList.add('leaving')
+      setTimeout(() => g.remove(), 280)
+    }
     this.nodes.clear()
     this.pending.length = 0
     this.selected = null

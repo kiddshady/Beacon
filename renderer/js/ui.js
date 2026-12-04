@@ -1,5 +1,7 @@
 /** Utilidades chicas de interfaz: el tooltip propio y el fade del scroll. */
 
+import { roll } from './motion.js'
+
 /* ── Tooltip ───────────────────────────────────────────────────────────── */
 
 /**
@@ -268,29 +270,22 @@ export function formatMs (ms) {
     : `${Math.round(ms / 1000)} s`
 }
 
-/** Anima un número hacia su nuevo valor en vez de saltar de golpe. */
-export function tweenNumber (node, to, duration = 400) {
-  const from = parseInt(node.textContent, 10) || 0
-  if (from === to) return
-
-  // Sin frames que animar (ventana oculta), el número igual tiene que quedar correcto.
-  if (document.hidden) {
-    node.textContent = to
-    return
-  }
-
-  const started = performance.now()
-  const step = (now) => {
-    const t = Math.min(1, (now - started) / duration)
-    const eased = 1 - Math.pow(1 - t, 3)
-    node.textContent = Math.round(from + (to - from) * eased)
-    if (t < 1) requestAnimationFrame(step)
-  }
-  requestAnimationFrame(step)
+/**
+ * Anima un número hacia su nuevo valor en vez de saltar de golpe. Corre desde
+ * lo que se ve AHORA (roll): antes cada llamada arrancaba su propia carrera
+ * desde el texto, y con varios hallazgos seguidos dos carreras se pisaban y
+ * el número titilaba entre las dos. Al subir, la cifra destella en verde;
+ * al volver a cero (un escaneo nuevo), no: eso no es una novedad.
+ */
+export function tweenNumber (node, to, { duration = 400, bump = to > 0 } = {}) {
+  const shown = node.__roll ? node.__roll.to : (parseInt(node.textContent, 10) || 0)
+  if (shown === to) return
+  roll(node, to, (v) => { node.textContent = Math.round(v) }, { duration, from: parseInt(node.textContent, 10) || 0 })
 
   const stat = node.closest('.stat')
-  if (stat) {
+  if (stat && bump) {
+    clearTimeout(stat.__bump)
     stat.classList.add('bump')
-    setTimeout(() => stat.classList.remove('bump'), 500)
+    stat.__bump = setTimeout(() => stat.classList.remove('bump'), 500)
   }
 }

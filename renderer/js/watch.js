@@ -1,6 +1,6 @@
 import { icon } from './icons.js'
 import { afterExit } from './ui.js'
-import { reconcile, swap, swapText } from './motion.js'
+import { reconcile, swapText, celda, celdaHTML } from './motion.js'
 
 /**
  * El popover de vigilancia continua: encender, elegir cada cuánto, ver cómo va.
@@ -41,8 +41,10 @@ export function installWatch ({ button, bridge, getScope, getScopes }) {
   function paintButton () {
     button.classList.toggle('on', !!watch.enabled)
     button.classList.toggle('busy', !!watch.running)
-    // El rótulo se releva en su lugar y el botón se estira acompañándolo.
-    swapText(button.querySelector('.watch-label'), watch.enabled ? 'Vigilando' : 'Vigilar', { size: true })
+    // Los dos rótulos viven en la misma celda: se cruzan y el botón no cambia de ancho.
+    // El primer estado (al arrancar) se pone sin cruzarse: no es un cambio.
+    celda(button.querySelector('.watch-label'), watch.enabled ? 1 : 0, { place: !button.__painted })
+    button.__painted = true
     button.dataset.tip = watch.enabled
       ? `Vigilando ${watch.cidr || 'la red'} cada ${watch.intervalMin} min`
       : 'Vigilancia continua: barre la red cada tanto y avisa si aparece alguien'
@@ -75,7 +77,7 @@ export function installWatch ({ button, bridge, getScope, getScopes }) {
       <p class="watch-note">Con la vigilancia activa, cerrar la ventana la manda a la bandeja,
         y te aviso cuando aparece alguien que no estaba.</p>
       <footer class="watch-foot">
-        <button class="btn btn-small swap-row" data-now>${icon('radar')}Barrer ahora</button>
+        <button class="btn btn-small" data-now>${celdaHTML([`${icon('radar')}Barrer ahora`, `${icon('radar')}Encender y barrer`, `${icon('radar')}Barriendo…`])}</button>
       </footer>`
 
     el.querySelector('[data-toggle]').addEventListener('click', () => {
@@ -149,11 +151,7 @@ export function installWatch ({ button, bridge, getScope, getScopes }) {
 
     const now = pop.querySelector('[data-now]')
     now.disabled = !!watch.enabled && !!watch.running
-    const label = `${icon('radar')}${!watch.enabled ? 'Encender y barrer' : watch.running ? 'Barriendo…' : 'Barrer ahora'}`
-    if (now.__label !== label) {
-      if (pop.__painted) swap(now, label, { size: true }); else now.innerHTML = label
-      now.__label = label
-    }
+    celda(now, !watch.enabled ? 1 : watch.running ? 2 : 0, { place: !pop.__painted })
     pop.__painted = true
   }
 

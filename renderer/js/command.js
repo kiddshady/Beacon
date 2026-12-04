@@ -10,12 +10,22 @@
  * todas volvían a entrar con cada preset que tocabas.
  */
 
-import { swap, reconcile } from './motion.js'
+import { swap, reconcile, glideSize } from './motion.js'
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
 export function renderCommand ({ lineEl, notesEl }, command) {
+  // La hoja cambia de alto cuando la línea o las notas ocupan otra cantidad de
+  // renglones: el alto viaja (y el radar de arriba se acomoda con él) en vez
+  // de saltar de un cuadro al otro.
+  const sheet = lineEl.closest('.command')
+  const from = sheet ? { w: sheet.offsetWidth, h: sheet.offsetHeight } : null
+  paint({ lineEl, notesEl }, command)
+  if (sheet) glideSize(sheet, from, { width: false, ignore: [...sheet.querySelectorAll('[data-state="closing"]')] })
+}
+
+function paint ({ lineEl, notesEl }, command) {
   if (!command?.full) {
     swap(lineEl, '<span class="bin">nmap</span>')
     reconcile(notesEl, [])

@@ -13,7 +13,14 @@
  *   swapText(el, text)      swap() de un texto
  *   roll(el, to, paint)     un número que corre desde lo que se ve AHORA
  *   glideSize(el, from)     de un tamaño al otro, en vez de saltar
+ *   celda(el, i)            los estados de un botón en la misma celda (.celda)
+ *   unfold(el) / fold(el)   un bloque que se abre y se enciende, o se apaga y se cierra
  *   exit(el)                la salida animada antes de sacarlo del DOM
+ *
+ * Desde dic 2026 Beacon sigue la regla de Opal: lo que entra se enciende en su
+ * lugar y lo que se va se apaga donde estaba. Nada sube, baja ni se desliza
+ * para entrar o salir; lo que se mueve es lo que de verdad cambia de lugar
+ * (una fila que se reordena, un punto que cambia de anillo).
  */
 
 /* Las duraciones y las curvas salen de beacon.css, leídas la primera vez que
@@ -124,12 +131,73 @@ export function glideSize (el, from, { ignore = [], width = true, height = true 
     : { duration: T().size, easing: T().ease })
 }
 
+/* ── Celda ──────────────────────────────────────────────────────────────────
+   Un botón con varios rótulos los lleva todos en una .celda (beacon.css): la
+   caja mide lo del más ancho y no cambia nunca. celda(el, i) prende el i-ésimo
+   y apaga los demás, que se cruzan por opacidad. `el` es la celda o algo que
+   la tiene adentro. La primera vez (`place`) se pone sin cruzarse. */
+export function celda (el, i, { place = false } = {}) {
+  const c = el?.classList?.contains('celda') ? el : el?.querySelector('.celda')
+  if (!c) return null
+  if (place) c.classList.add('is-placing')
+  ;[...c.children].forEach((h, j) => {
+    const on = j === i
+    h.hidden = !on
+    if (on) h.removeAttribute('aria-hidden'); else h.setAttribute('aria-hidden', 'true')
+  })
+  if (place) { void c.offsetWidth; c.classList.remove('is-placing') }
+  return c
+}
+
+/** Arma la celda de un botón con sus rótulos (html de cada uno) y prende el `on`. */
+export function celdaHTML (labels, on = 0) {
+  return `<span class="celda">${labels.map((l, i) => `<span${i === on ? '' : ' hidden aria-hidden="true"'}>${l}</span>`).join('')}</span>`
+}
+
+/* ── Bloques que se abren y se cierran ──────────────────────────────────────
+   Un bloque que aparece en medio de otros (un aviso arriba de la lista) no
+   empuja a todos de un cuadro al otro: su caja se abre en expo-out y el
+   contenido se enciende 60 ms después. Al irse, al revés: primero se apaga
+   (t-out, in-out) y recién ahí la caja se cierra, así nunca corta algo que
+   todavía se ve. Con plazo de red: con la ventana oculta igual termina. */
+const boxOf = (el) => {
+  const cs = getComputedStyle(el)
+  return {
+    height: `${el.offsetHeight}px`,
+    marginTop: cs.marginTop, marginBottom: cs.marginBottom,
+    paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom
+  }
+}
+const shut = { height: '0px', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px' }
+
+export function unfold (el) {
+  if (!el?.isConnected) return
+  const open = boxOf(el)
+  const a = el.animate([{ ...shut, overflow: 'hidden' }, { ...open, overflow: 'hidden' }], { duration: T().size, easing: T().ease })
+  const b = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: T().in, delay: 60, easing: T().ease, fill: 'backwards' })
+  settled(a, T().size + 200, () => a.finish())
+  settled(b, T().in + 260, () => b.finish())
+}
+
+export function fold (el) {
+  if (!el?.isConnected || el.dataset.state === 'closing') return Promise.resolve()
+  el.dataset.state = 'closing'
+  el.style.pointerEvents = 'none'
+  const open = boxOf(el)
+  const op = Number(getComputedStyle(el).opacity) || 0
+  el.animate([{ opacity: op }, { opacity: 0 }], { duration: T().out, easing: T().both, fill: 'forwards' })
+  const a = el.animate([{ ...open, overflow: 'hidden' }, { ...shut, overflow: 'hidden' }],
+    { duration: T().size - 60, delay: 100, easing: T().both, fill: 'forwards' })
+  return new Promise((resolve) => settled(a, T().size + 300, () => { el.remove(); resolve() }))
+}
+
 /* ── Relevo de contenido ────────────────────────────────────────────────────
    Un valor que cambia EN SU LUGAR: el viejo se va y el nuevo entra en la misma
    celda, esperando a que el viejo casi no se vea.
-     dir   1 sube, -1 baja: un contador que avanza o retrocede.
-     size  la caja va de su tamaño al nuevo en vez de saltar (un botón que
-           cambia de rótulo).
+     dir   ≠ 0: un contador que avanza o retrocede. Se releva en su lugar y el
+           contenedor destella (hasta dic 2026 subía o bajaba 5 px).
+     size  la caja va de su tamaño al nuevo en vez de saltar. Para un botón
+           que cambia de rótulo, mejor una .celda: no cambia de tamaño nunca.
    La primera vez adopta lo que el elemento ya tenía, sin animarlo. Uno en
    línea (un número en medio de una oración) sigue en línea. */
 export function swap (el, html, { dir = 0, size = false } = {}) {
@@ -149,20 +217,22 @@ export function swap (el, html, { dir = 0, size = false } = {}) {
   el.__swap = html
   const live = items.filter((c) => c.dataset.state !== 'closing')
   const from = size ? { w: el.offsetWidth, h: el.offsetHeight } : null
-  const d = dir > 0 ? 'up' : dir < 0 ? 'down' : ''
   const next = document.createElement('span')
   next.className = 'swap-item'
   next.innerHTML = html
-  if (d) next.dataset.dir = d
-  live.forEach((o) => {
-    if (d) o.dataset.dir = d; else delete o.dataset.dir
-    exit(o, { fallback: 220 })
-  })
+  live.forEach((o) => exit(o, { fallback: 220 }))
   // Si no había nada a la vista (un vacío), lo nuevo entra sin esperar.
-  if (live.some((o) => o.textContent.trim() || o.querySelector('svg'))) next.classList.add('is-after')
+  const had = live.some((o) => o.textContent.trim() || o.querySelector('svg'))
+  if (had) next.classList.add('is-after')
   el.appendChild(next)
   setTimeout(() => next.classList.add('is-settled'), 420)
   if (from) glideSize(el, from, { ignore: live })
+  // Un contador que cambió destella; el que recién se llena no (no es un cambio).
+  if (dir && had && next.textContent.trim()) {
+    el.classList.remove('ticked')
+    void el.offsetWidth
+    el.classList.add('ticked')
+  }
   return next
 }
 
@@ -271,7 +341,8 @@ export function reconcile (box, items, { update, created, mutate, enter = true }
   if (enter) {
     const wait = leaving.length ? T().after : 0
     fresh.forEach((el, i) => {
-      const a = el.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+      // En su lugar, sin subir: lo que entra se enciende donde va a quedar.
+      const a = el.animate([{ opacity: 0 }, { opacity: 1 }],
         { duration: T().in, easing: T().ease, delay: wait + Math.min(i, 16) * T().step, fill: 'backwards' })
       // Sin cuadros (ventana oculta) la entrada no avanza: que igual quede a la vista.
       settled(a, T().in + wait + 16 * T().step + 200, () => a.finish())

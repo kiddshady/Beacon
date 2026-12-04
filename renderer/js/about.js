@@ -1,6 +1,6 @@
 import { icon } from './icons.js'
 import { timeAgo, afterExit, claimDialog, releaseDialog } from './ui.js'
-import { swap, swapText, roll } from './motion.js'
+import { swapText, roll, celda, celdaHTML, glideSize } from './motion.js'
 
 /**
  * Panel "Acerca de": versión, estado de las actualizaciones y entorno.
@@ -14,6 +14,15 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
 const REPO = 'https://github.com/kiddshady/Beacon'
+
+/** Los rótulos del botón de actualizaciones, todos en la misma celda. */
+const ACTIONS = [
+  { id: 'check', html: `${icon('refresh')}Buscar` },
+  { id: 'again', html: `${icon('refresh')}Buscar de nuevo` },
+  { id: 'retry', html: `${icon('refresh')}Reintentar` },
+  { id: 'install', html: `${icon('update')}Reiniciar` },
+  { id: 'installing', html: `${icon('update')}Reiniciando…` }
+]
 
 /**
  * La unidad se elige con el valor YA redondeado: justo debajo de un mega,
@@ -142,18 +151,24 @@ export function installAbout ({ button, bridge, getInfo }) {
         `<small class="selectable" data-sub></small>` +
         `<div class="progress"><i></i></div>` +
         `</div>` +
-        `<button class="btn btn-small swap-row" type="button" data-action></button>`
+        `<button class="btn btn-small" type="button" data-action>${celdaHTML(ACTIONS.map(a => a.html))}</button>`
       box.querySelector('[data-action]').addEventListener('click', (e) => {
         const b = e.currentTarget
         if (b.__action === 'check') bridge.check()
         else if (b.__action === 'install') {
           b.disabled = true
-          swap(b, 'Reiniciando…', { size: true })
+          b.__installing = true
+          celda(b, ACTIONS.findIndex(a => a.id === 'installing'))
           bridge.install()
         }
       })
       wrap.replaceChildren(box)
+      box.__fresh = true
     }
+    // La caja crece o se achica con la línea de abajo (aparece «revisado hace…»,
+    // se va el porcentaje): su alto viaja en vez de saltar, y el diálogo,
+    // centrado, se acomoda con ella.
+    const from = box.__fresh ? null : { w: box.offsetWidth, h: box.offsetHeight }
     box.classList.toggle('error', !!d.error)
     box.classList.toggle('live', !!d.live)
 
@@ -172,16 +187,22 @@ export function installAbout ({ button, bridge, getInfo }) {
     }
     const bar = box.querySelector('.progress')
     bar.classList.toggle('on', d.progress != null)
-    bar.querySelector('i').style.width = `${d.progress ?? 0}%`
+    bar.querySelector('i').style.transform = `scaleX(${(d.progress ?? 0) / 100})`
 
+    // Todos los rótulos del botón viven en su celda: mide lo del más ancho y
+    // no cambia nunca. Sin acción (buscando, descargando) se apaga en su lugar.
     const b = box.querySelector('[data-action]')
-    const label = d.action === 'check'
-      ? `${icon('refresh')}${update.phase === 'up-to-date' ? 'Buscar de nuevo' : update.phase === 'error' ? 'Reintentar' : 'Buscar'}`
-      : d.action === 'install' ? `${icon('update')}Reiniciar` : ''
+    const id = d.action === 'check'
+      ? (update.phase === 'up-to-date' ? 'again' : update.phase === 'error' ? 'retry' : 'check')
+      : d.action === 'install' ? (b.__installing ? 'installing' : 'install') : null
     b.__action = d.action
     b.classList.toggle('hidden', !d.action)
-    if (label && b.__label !== label) { swap(b, label, { size: true }); b.__label = label }
-    if (d.action !== 'install') b.disabled = false
+    if (id) celda(b, ACTIONS.findIndex(a => a.id === id), { place: !!box.__fresh })
+    if (d.action !== 'install') { b.disabled = false; b.__installing = false }
+
+    const leaving = [...box.querySelectorAll('[data-state="closing"]')]
+    if (from) glideSize(box, from, { width: false, ignore: leaving })
+    box.__fresh = false
   }
 
   function open () {

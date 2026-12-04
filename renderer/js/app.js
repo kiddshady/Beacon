@@ -8,7 +8,7 @@ import { installWatch } from './watch.js'
 import { installExport } from './export.js'
 import { installHistory } from './history.js'
 import { Inspector } from './inspector.js'
-import { swap, swapText, reconcile } from './motion.js'
+import { swapText, reconcile, celda, celdaHTML } from './motion.js'
 import { installFieldMenu } from './fieldmenu.js'
 
 const $ = (sel) => document.querySelector(sel)
@@ -51,6 +51,9 @@ async function boot () {
   // poder trabajar la interfaz sola. En la app real esto nunca se carga.
   if (!window.beacon) await import('./mock.js')
 
+  // El botón principal lleva sus dos rótulos en la misma celda: Escanear y
+  // Detener miden lo mismo y se cruzan en su lugar, sin mover al resto del toolbar.
+  $('#run').innerHTML = celdaHTML([`${icon('play')}Escanear`, `${icon('stop')}Detener`])
   paintIcons()
   installTooltips()
   installFieldMenu()   // el click derecho en un campo: cortar, copiar, pegar
@@ -177,7 +180,7 @@ function updateBrand () {
   if (state.scope) bits.push(state.scope.cidr)
   if (state.nmap?.available) bits.push(`nmap ${state.nmap.version}${state.nmap.elevated ? ' · admin' : ''}`)
   else bits.push('sin nmap')
-  $('#brand-sub').textContent = bits.join('  ·  ')
+  swapText($('#brand-sub'), bits.join('  ·  '))
 }
 
 /* ── Selector de red ───────────────────────────────────────────────────── */
@@ -258,7 +261,12 @@ function editScope (chip) {
     done = true
     window.beaconTip?.hide()
     wrap.classList.add('closing')
-    afterExit(wrap, () => wrap.replaceWith(chip), { event: 'transitionend', property: 'opacity', ms: 300 })
+    // El campo se apaga y recién ahí vuelve el chip, encendiéndose en su lugar.
+    afterExit(wrap, () => {
+      if (!wrap.isConnected) return
+      wrap.replaceWith(chip)
+      chip.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(.33, 1, .68, 1)' })
+    }, { event: 'transitionend', property: 'opacity', ms: 300 })
   }
 
   input.addEventListener('keydown', async e => {
@@ -276,18 +284,30 @@ function editScope (chip) {
       input.classList.add('invalid')
       input.dataset.tip = err.message
       window.beaconTip?.show(input, err.message)
-      setTimeout(() => input.classList.remove('invalid'), 600)
+      setTimeout(() => input.classList.remove('invalid'), 700)
     }
   })
   input.addEventListener('input', () => { input.classList.remove('invalid'); delete input.dataset.tip; window.beaconTip?.hide() })
   input.addEventListener('blur', () => setTimeout(finish, 120))
 
-  chip.replaceWith(wrap)
-  void wrap.offsetHeight
-  wrap.classList.add('on')
-  wrap.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' })
-  input.focus()
-  input.select()
+  // Relevo en orden: el chip se apaga del todo y en su lugar se enciende el
+  // campo. Cambiarlos en el mismo cuadro era un corte (y miden distinto).
+  window.beaconTip?.hideNow()
+  const out = chip.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' })
+  let shown = false
+  const show = () => {
+    if (shown || done) { out.cancel(); return }
+    shown = true
+    chip.replaceWith(wrap)
+    out.cancel()
+    void wrap.offsetHeight
+    wrap.classList.add('on')
+    wrap.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' })
+    input.focus()
+    input.select()
+  }
+  out.finished.then(show, () => {})
+  setTimeout(show, 260)
 }
 
 /* ── Presets ───────────────────────────────────────────────────────────── */
@@ -377,14 +397,25 @@ function beginScan () {
   // La barra arranca de cero sin viajar hacia atrás desde el 100 % del escaneo anterior.
   const bar = $('#progress i')
   bar.style.transition = 'none'
-  bar.style.width = '0%'
+  bar.style.transform = 'scaleX(0)'
   void bar.offsetWidth
   bar.style.transition = ''
   $('#progress').classList.add('on')
   $('#phase').classList.add('on')
   $('#phase').classList.remove('done')
+  // Las cifras y la leyenda del escaneo anterior vuelven a cero corriendo, no
+  // se quedan hasta el primer hallazgo para después saltar hacia abajo.
+  updateStats()
+  swapText($('#stat-time b'), '—')
+  renderLegend()
   // La lista vacía se pone al día: lo del escaneo anterior sale, no desaparece.
   renderSide()
+}
+
+/** La barra de progreso, por transform (la transición la lleva el CSS). */
+function setProgress (evt) {
+  const k = evt.total ? Math.min(1, evt.done / evt.total) : 0
+  $('#progress i').style.transform = `scaleX(${k})`
 }
 
 /** La línea de fase cambia en su lugar: la vieja se va y la nueva entra. */
@@ -392,9 +423,9 @@ function setPhase (text) {
   swapText($('#phase .phase-text'), text)
 }
 
-/** El rótulo del botón principal, relevado en su lugar (y su ancho viaja). */
+/** El rótulo del botón principal: los dos viven en su celda y se cruzan. */
 function runLabel (running) {
-  swap($('#run'), `${icon(running ? 'stop' : 'play')}${running ? 'Detener' : 'Escanear'}`, { size: true })
+  celda($('#run'), running ? 1 : 0)
 }
 
 function finish () {
@@ -405,7 +436,7 @@ function finish () {
   runLabel(false)
 
   // Al terminar la barra se completa mientras se apaga, no se queda a medias.
-  $('#progress i').style.width = '100%'
+  $('#progress i').style.transform = 'scaleX(1)'
   $('#progress').classList.remove('on')
   $('#phase').classList.add('done')
 }
@@ -431,8 +462,7 @@ function handleEvent (evt) {
       break
 
     case 'progress': {
-      const pct = evt.total ? (evt.done / evt.total) * 100 : 0
-      $('#progress i').style.width = `${pct}%`
+      setProgress(evt)
       break
     }
 
@@ -485,7 +515,8 @@ function handleEvent (evt) {
 /** La leyenda aparece con el primer aparato, y solo dice lo que hay en pantalla. */
 function renderLegend () {
   const hosts = [...state.hosts.values()]
-  if (!hosts.length) return
+  // Sin aparatos (un escaneo que arranca), la leyenda se apaga en su lugar.
+  if (!hosts.length) { reconcile($('#radar-legend'), []); return }
   const items = [['', 'contesta']]
   if (hosts.some(h => (h.ports || []).length)) items.push(['ring', 'anillo: puertos abiertos'])
   if (hosts.some(h => (h.ports || []).some(p => p.risk === 'warn'))) items.push(['warn', 'puerto riesgoso'])
@@ -539,8 +570,7 @@ function handleSingleEvent (evt) {
       break
 
     case 'progress': {
-      const pct = evt.total ? (evt.done / evt.total) * 100 : 0
-      $('#progress i').style.width = `${pct}%`
+      setProgress(evt)
       break
     }
 

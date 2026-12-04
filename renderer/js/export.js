@@ -1,6 +1,7 @@
 import { icon } from './icons.js'
 import { afterExit, hostName } from './ui.js'
 import { dismissNotice } from './panel.js'
+import { unfold } from './motion.js'
 
 /**
  * Exportar: el escaneo como JSON o CSV, o el radar como imagen.
@@ -140,6 +141,7 @@ export function installExport ({ button, bridge, getData, notices, radarPane }) 
       `<button class="btn btn-small" type="button">Mostrar</button>`
     div.querySelector('button').addEventListener('click', () => bridge.showInFolder(path))
     notices.prepend(div)
+    unfold(div)
     setTimeout(() => dismissNotice(div), 9000)
   }
 
@@ -149,6 +151,7 @@ export function installExport ({ button, bridge, getData, notices, radarPane }) 
     div.dataset.kind = 'export'
     div.innerHTML = `${icon('alert')}<span class="selectable">No se pudo guardar: ${esc(message)}</span>`
     notices.prepend(div)
+    unfold(div)
     setTimeout(() => dismissNotice(div), 9000)
   }
 

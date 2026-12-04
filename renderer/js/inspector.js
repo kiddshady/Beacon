@@ -8,6 +8,7 @@
  */
 
 import { afterExit } from './ui.js'
+import { glideSize } from './motion.js'
 
 export class Inspector {
   constructor ({ el, body, closeBtn, radar, wrap, onClose }) {
@@ -52,8 +53,10 @@ export class Inspector {
     }
 
     if (this.isOpen && this.el.classList.contains('on')) {
+      const from = this.#size()
       render(this.body)
       this.body.scrollTop = 0
+      this.#glide(from)
       this.#link()
       return
     }
@@ -64,9 +67,20 @@ export class Inspector {
   refresh (render) {
     if (!this.isOpen) return
     const top = this.body.scrollTop
+    const from = this.#size()
     render(this.body)
     this.body.scrollTop = top
+    this.#glide(from)
     this.#link()
+  }
+
+  #size () { return { w: this.el.offsetWidth, h: this.el.offsetHeight } }
+
+  /* La hoja cambia de alto con su contenido (otro aparato, llegan puertos):
+     el alto viaja en vez de saltar. Lo que se está yendo no cuenta. */
+  #glide (from) {
+    const leaving = [...this.body.querySelectorAll('[data-state="closing"]')]
+    glideSize(this.el, from, { width: false, ignore: leaving })
   }
 
   close () {
