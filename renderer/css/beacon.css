@@ -345,6 +345,9 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
   box-shadow: inset 0 1px 0 var(--edge-lit), inset 0 0 0 1px var(--line-3), var(--e1);
 }
 .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+/* El ícono suelto en su span se apoyaba en la línea de base y quedaba más
+   arriba que el rótulo. */
+.btn > [data-icon] { display: grid; }
 .btn[disabled] { opacity: .4; pointer-events: none; }
 
 .btn-small {
@@ -458,12 +461,6 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 @keyframes sink {
   from { opacity: 1; }
   to   { opacity: 0; }
-}
-
-@keyframes ping {
-  0%   { opacity: .9; transform: scale(.4); }
-  70%  { opacity: 0;  transform: scale(2.6); }
-  100% { opacity: 0;  transform: scale(2.6); }
 }
 
 @keyframes blink {

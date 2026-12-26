@@ -1,7 +1,7 @@
 /**
  * El radar.
  *
- * Dos decisiones que hacen que se sienta un radar y no un gráfico de dispersión:
+ * Tres decisiones que hacen que se sienta un radar y no un gráfico de dispersión:
  *
  * 1. La posición de cada host es DETERMINISTA — el ángulo sale de su IP y el radio
  *    de su latencia. Entre escaneo y escaneo los puntos no bailan: el mismo aparato
@@ -10,158 +10,408 @@
  * 2. Un host descubierto no aparece cuando lo encontramos, sino cuando el barrido
  *    le pasa por encima. Es una pequeña mentira piadosa de milisegundos que convierte
  *    una lista que se llena en algo que se siente como detectar.
+ *
+ * 3. El haz y los ecos salen del mismo reloj: cada vez que el filo cruza un aparato,
+ *    su columna destella y se va apagando hasta la vuelta siguiente.
+ *
+ * El dibujo es una mesa en perspectiva que pinta scene.js. Las fichas y los nombres
+ * son HTML, y cada cuadro se los proyecta con la misma cámara. Todo lo que cambia
+ * (la cámara, la altura de una columna, un puerto que se suma) viaja acá, en el
+ * bucle; y cuando ya no se mueve nada, el bucle se apaga y no gasta.
  */
 
 import { hostName } from './ui.js'
+import { icon } from './icons.js'
+import { Scene, makeCamera, RIM, TAU } from './scene.js'
 
-const CX = 500
-const CY = 500
-const R_MIN = 100
-const R_MAX = 432
-const SWEEP_MS = 3400
+/** El look, elegido por Fran en docs/maqueta-radar-3d.html (la «Sobria»). */
+const LOOK = { tilt: 58, glow: 0.55, lift: 0.60 }
+const TILT_MIN = 18
+const TILT_MAX = 88
 
-/** Cuánto tiene que acercarse otra etiqueta para que consideremos que se pisan. */
-const LABEL_GAP_X = 130
-const LABEL_GAP_Y = 22
+const SWEEP_MS = 4200
+/** El anillo más chico y cuánto queda hasta el borde (la pantalla tiene radio 1). */
+const R_MIN = 0.227
+const R_SPAN = 0.755
+/** Los anillos rotulados, en ms. Su radio sale de la misma cuenta que el de los hosts. */
+const RANGE_RINGS = [1, 5, 20, 100]
+/** Pasado este tiempo sin que nadie toque nada, lo que se mueve de adorno se aquieta. */
+const REST_MS = 12000
 
-const RINGS = [
-  { r: 140, label: '1 ms' },
-  { r: 237, label: '10 ms' },
-  { r: 334, label: '50 ms' },
-  { r: 432, label: '100 ms+' }
-]
+/** Las fichas, en píxeles (coincide con radar.css). */
+const TOKEN = 17
+const TAG_PX = 11.5
+const TAG_FONT = `500 ${TAG_PX}px Inter, "Segoe UI", sans-serif`
+const PORTS_MAX = 12
 
-/**
- * Más allá del último anillo el radar sigue, por debajo del vidrio del HUD: no
- * miden nada, son lo que las hojas esmerilan. Se apagan hacia afuera con un
- * degradé para que el instrumento no termine en un borde.
- */
-const FAR_RINGS = [560, 700, 860, 1040, 1240, 1460]
-const FAR_R = 1500
+const el = (cls, tag = 'div') => Object.assign(document.createElement(tag), { className: cls })
+const svgEl = (tag) => document.createElementNS('http://www.w3.org/2000/svg', tag)
 
-/** La escala de rumbo: una marca cada 5°, larga y rotulada cada 30°. */
-const BEARING_R = 468
+const lastOctet = (ip) => parseInt(ip.split('.')[3], 10) || 0
+const ipOrder = (ip) => ip.split('.').reduce((n, o) => n * 256 + (parseInt(o, 10) || 0), 0)
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n))
+const turnOf = (a) => (a % TAU + TAU) % TAU
+/** De un ángulo a otro por el camino corto: de 350° a 10° son veinte grados. */
+const shortWay = (from, to) => turnOf(to - from + Math.PI) - Math.PI
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
-const NS = 'http://www.w3.org/2000/svg'
-const el = (tag, attrs = {}) => {
-  const node = document.createElementNS(NS, tag)
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v)
-  return node
-}
-
-/** Ángulo áureo sobre el último octeto: reparte parejo y siempre igual para la misma IP. */
+/** Ángulo áureo sobre el último octeto, desde el norte: reparte parejo y siempre igual para la misma IP. */
 function angleFor (ip) {
-  const last = parseInt(ip.split('.')[3], 10) || 0
-  return ((last * 137.508) % 360) * (Math.PI / 180) - Math.PI / 2
+  return turnOf(lastOctet(ip) * 137.508 * Math.PI / 180)
 }
 
-/**
- * El centro es ESTA máquina: en un radar, el centro es siempre el observador.
- * Todo lo demás se aleja según su latencia, en escala logarítmica para que los
- * pocos milisegundos que separan a los aparatos de la LAN sean distinguibles.
- */
 /** En el radar el espacio es escaso: el nombre largo completo vive en el panel. */
 function shortLabel (host) {
   const name = hostName(host)
-  return name.length > 20 ? `${name.slice(0, 19)}…` : name
+  return name.length > 24 ? `${name.slice(0, 23)}…` : name
 }
 
+/** La versión corta, para cuando el entero no entra: hasta donde termina una palabra. */
+function clipLabel (name) {
+  if (name.length <= 13) return name
+  const head = name.slice(0, 12)
+  const cut = Math.max(head.lastIndexOf(' '), head.lastIndexOf('-'), head.lastIndexOf('.'))
+  return `${(cut > 4 ? head.slice(0, cut) : head).replace(/[\s·(.-]+$/, '')}…`
+}
+
+/** Escala logarítmica: los pocos ms que separan a los aparatos de la LAN se distinguen. */
+function radiusForMs (ms) {
+  return R_MIN + R_SPAN * clamp(Math.log10(ms + 1) / Math.log10(220), 0, 1)
+}
+const RINGS = RANGE_RINGS.map(radiusForMs)
+
+/**
+ * El centro es ESTA máquina: en un radar, el centro es siempre el observador.
+ * Todo lo demás se aleja según su latencia.
+ */
 function radiusFor (host) {
-  if (host.isSelf) return 0
-  const lat = host.latency ?? 60
-  const t = Math.min(1, Math.max(0, Math.log10(lat + 1) / Math.log10(220)))
-  return R_MIN + (R_MAX - R_MIN) * t
+  return host.isSelf ? 0 : radiusForMs(host.latency ?? 60)
+}
+
+/** El ancho de un nombre en píxeles, sin tocar el DOM. */
+const ruler = document.createElement('canvas').getContext('2d')
+function textWidth (text) {
+  ruler.font = TAG_FONT
+  return ruler.measureText(text).width
+}
+
+const hits = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+
+/**
+ * Algo que ya se ve cambia con un parpadeo corto (se resolvió su nombre, le
+ * pusieron un alias, se supo qué es), no de un cuadro al otro. Si llegan varios
+ * seguidos, queda el último.
+ */
+function relay (node, apply) {
+  node.__next = apply
+  if (node.__blink) return
+  const out = node.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' })
+  node.__blink = out
+  let done = false
+  const back = () => {
+    if (done) return
+    done = true
+    node.__next()
+    node.__next = null
+    node.__blink = null
+    out.cancel()
+    node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(.33, 1, .68, 1)' })
+  }
+  out.finished.then(back, () => {})
+  setTimeout(back, 260)
 }
 
 export class Radar {
-  constructor ({ svg, sweep, empty, onSelect, onHover }) {
-    this.svg = svg
-    this.gridG = svg.querySelector('#radar-grid')
+  constructor ({ wrap, canvas, svg, scale, hosts, empty, onSelect, onHover }) {
+    this.wrap = wrap
+    this.canvas = canvas
     this.leaderG = svg.querySelector('#radar-leader')
-    this.hostsG = svg.querySelector('#radar-hosts')
-    this.sweepEl = sweep
+    this.flat = svg.querySelector('#radar-flat')
+    this.hostsEl = hosts
     this.emptyEl = empty
     this.onSelect = onSelect
     this.onHover = onHover
 
     this.nodes = new Map()
+    /** Los que ya se fueron, mientras su columna termina de bajar. */
+    this.fading = new Set()
     this.pending = []
     this.sweeping = false
     this.sweepStart = 0
     this.selected = null
+    this.hot = null
+    this.leader = null
 
-    this.#drawGrid()
+    /** La cámara: dónde está y a dónde va. `home` es la vista que dejó la persona. */
+    this.at = { yaw: 0, tilt: LOOK.tilt, mx: 0, my: 0 }
+    this.to = { yaw: 0, tilt: LOOK.tilt, mx: 0, my: 0 }
+    this.home = 0
+    this.power = 0
+    this.aim = { a: 0, r: 0, on: 0 }
+    this.pulseAt = -Infinity
+    this.drift = 0
+    this.ambient = 0
+    this.touched = 0
+    this.crowd = 1
+
+    this.labels = RANGE_RINGS.map(ms => {
+      const node = scale.appendChild(el('range mono', 'span'))
+      node.textContent = `${ms} ms`
+      return node
+    })
+
+    this.#handle()
+    new ResizeObserver(() => { this.#fit(); this.tagsDirty = true; this.#wake() }).observe(wrap)
+    document.fonts?.ready.then(() => { this.tagsDirty = true; this.#wake() })
+    // La escena se arma con la ventana ya pintada: compilar los shaders no demora
+    // el arranque, y el radar se enciende en vez de aparecer.
+    requestAnimationFrame(() => setTimeout(() => this.#light(), 0))
   }
 
-  #drawGrid () {
-    const fade = el('radialGradient', { id: 'radar-far', gradientUnits: 'userSpaceOnUse', cx: CX, cy: CY, r: FAR_R })
-    fade.append(
-      el('stop', { class: 'far-stop', offset: R_MAX / FAR_R }),
-      el('stop', { class: 'far-stop end', offset: 1 })
-    )
-    this.gridG.appendChild(el('defs')).appendChild(fade)
-
-    for (const r of FAR_RINGS) {
-      this.gridG.appendChild(el('circle', { class: 'ring far', cx: CX, cy: CY, r }))
+  #light () {
+    try {
+      this.scene = new Scene(this.canvas)
+    } catch (err) {
+      console.warn('Beacon: radar sin 3D,', err.message)
+      this.scene = null
     }
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4
-      this.gridG.appendChild(el('line', {
-        class: 'spoke far',
-        x1: CX + Math.cos(a) * R_MAX,
-        y1: CY + Math.sin(a) * R_MAX,
-        x2: CX + Math.cos(a) * FAR_R,
-        y2: CY + Math.sin(a) * FAR_R
-      }))
-    }
+    this.canvas.classList.toggle('on', !!this.scene)
+    this.flat.classList.toggle('on', !this.scene)
+    this.#wake()
+  }
 
-    for (let deg = 0; deg < 360; deg += 5) {
-      const major = deg % 30 === 0
-      const a = deg * (Math.PI / 180) - Math.PI / 2
-      const inner = BEARING_R - (major ? 14 : 6)
-      this.gridG.appendChild(el('line', {
-        class: major ? 'tick major' : 'tick',
-        x1: CX + Math.cos(a) * inner,
-        y1: CY + Math.sin(a) * inner,
-        x2: CX + Math.cos(a) * BEARING_R,
-        y2: CY + Math.sin(a) * BEARING_R
-      }))
-      if (major) {
-        const t = el('text', {
-          class: 'bearing',
-          x: CX + Math.cos(a) * (BEARING_R + 16),
-          y: CY + Math.sin(a) * (BEARING_R + 16)
-        })
-        t.textContent = String(deg).padStart(3, '0')
-        this.gridG.appendChild(t)
+  /* ── La mano ───────────────────────────────────────────────────────── */
+
+  /** Arrastrar gira la mesa; doble click la devuelve a su lugar. */
+  #handle () {
+    const { wrap } = this
+    let grab = null
+    let dragged = false
+
+    wrap.addEventListener('pointerdown', e => {
+      dragged = false
+      if (e.button || e.target.closest('.host-node')) return
+      grab = { x: e.clientX, y: e.clientY, yaw: this.to.yaw, tilt: this.to.tilt }
+    })
+    addEventListener('pointermove', e => {
+      this.to.mx = e.clientX / innerWidth - 0.5
+      this.to.my = e.clientY / innerHeight - 0.5
+      this.#wake()
+      if (!grab) return
+      const [dx, dy] = [e.clientX - grab.x, e.clientY - grab.y]
+      if (!dragged) {
+        if (Math.hypot(dx, dy) < 5) return
+        dragged = true
+        wrap.setPointerCapture(e.pointerId)
+        wrap.classList.add('dragging')
       }
+      this.to.yaw = this.home = grab.yaw + dx * 0.006
+      this.to.tilt = clamp(grab.tilt + dy * 0.2, TILT_MIN, TILT_MAX)
+    })
+    const drop = () => { grab = null; wrap.classList.remove('dragging') }
+    addEventListener('pointerup', drop)
+    addEventListener('pointercancel', drop)
+    // El click que cierra un arrastre no es un click: no tiene que cerrar el detalle.
+    wrap.addEventListener('click', e => {
+      if (!dragged) return
+      dragged = false
+      e.stopImmediatePropagation()
+    }, true)
+    wrap.addEventListener('dblclick', e => {
+      if (e.target.closest('.host-node')) return
+      this.home = 0
+      this.to.tilt = LOOK.tilt
+      this.#turn(0)
+    })
+    addEventListener('focus', () => this.#wake())
+    this.canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.scene = null })
+    this.canvas.addEventListener('webglcontextrestored', () => this.#light())
+  }
+
+  #turn (yaw) {
+    this.to.yaw += shortWay(this.to.yaw, yaw)
+    this.#wake()
+  }
+
+  /* ── La cámara ─────────────────────────────────────────────────────── */
+
+  #camera ({ yaw, tilt, mx = 0, my = 0 }) {
+    return makeCamera({ yaw: yaw + mx * 0.16, tilt: tilt - my * 5, fit: tilt, box: this.box, width: this.width, height: this.height })
+  }
+
+  /** El hueco cambió: cuánto mide la mesa, y de qué tamaño van las fichas. */
+  #fit () {
+    const app = this.canvas.getBoundingClientRect()
+    const r = this.wrap.getBoundingClientRect()
+    if (!r.width || !r.height) return false
+    this.box = { x: r.left - app.left, y: r.top - app.top, width: r.width, height: r.height }
+    this.width = app.width
+    this.height = app.height
+    const cam = this.#camera({ yaw: 0, tilt: LOOK.tilt })
+    const unit = cam.scale / cam.dist
+    const n = this.nodes.size
+    const crowd = n > 40 ? 0.62 : n > 24 ? 0.74 : n > 14 ? 0.88 : 1
+    if (unit === this.unit && crowd === this.crowd) return true
+    /** Píxeles por unidad de la mesa, en el centro. */
+    this.unit = unit
+    this.crowd = crowd
+    this.size = clamp(unit * RIM * 2 / 640, 0.78, 1.2) * crowd
+    this.#arrange()
+    return true
+  }
+
+  /* ── El bucle ──────────────────────────────────────────────────────── */
+
+  #wake () {
+    this.touched = performance.now()
+    if (this.raf) return
+    this.last = 0
+    this.raf = requestAnimationFrame(this.#frame)
+  }
+
+  #frame = (now) => {
+    this.raf = 0
+    // El reloj de rAF puede venir apenas atrás del de performance.now(): nunca negativo.
+    const gap = this.last ? Math.max(0, now - this.last) : 0
+    this.last = now
+    const dt = Math.min(0.05, gap / 1000)
+    const still = reduced()
+    let moving = false
+    /** Acerca `o[k]` a su destino; `speed` alto llega antes. */
+    const ease = (o, k, target, speed, near = 0.0005) => {
+      const left = target - o[k]
+      if (!left) return
+      if (still || Math.abs(left) < near) { o[k] = target; return }
+      o[k] += left * (1 - Math.exp(-dt * speed))
+      moving = true
     }
 
-    for (const { r, label } of RINGS) {
-      this.gridG.appendChild(el('circle', { class: 'ring', cx: CX, cy: CY, r }))
-      const t = el('text', { class: 'ring-label', x: CX + 6, y: CY - r + 17 })
-      t.textContent = label
-      this.gridG.appendChild(t)
+    if (!this.box && !this.#fit()) return
+    ease(this.at, 'yaw', this.to.yaw, 5)
+    ease(this.at, 'tilt', this.to.tilt, 5, 0.02)
+    ease(this.at, 'mx', still ? 0 : this.to.mx, 3, 0.002)
+    ease(this.at, 'my', still ? 0 : this.to.my, 3, 0.002)
+    ease(this, 'power', this.sweeping && !still ? 1 : 0, this.sweeping ? 6 : 1.8, 0.004)
+    ease(this, 'ambient', !still && document.hasFocus() && now - this.touched < REST_MS ? 1 : 0, 1.5, 0.01)
+    this.drift += dt * this.ambient
+
+    const head = this.#head(now)
+    const hosts = []
+    for (const node of [...this.nodes.values(), ...this.fading]) {
+      const gone = this.fading.has(node)
+      if (this.sweeping && !still && !gone) {
+        // Cuándo lo cruzó el filo por última vez; si fue antes de aparecer, no cuenta.
+        const crossed = now - turnOf(head - node.a) / TAU * SWEEP_MS
+        if (crossed > node.ping && crossed > node.born) node.ping = crossed
+      }
+      ease(node, 'up', gone ? 0 : 1, gone ? 9 : 5, 0.004)
+      ease(node, 'a', node.a + shortWay(node.a, node.ta), 6)
+      ease(node, 'r', node.tr, 6)
+      ease(node, 'amber', node.warns && !node.host.isSelf ? 1 : 0, 6, 0.004)
+      ease(node, 'n', node.ports, 6, 0.004)
+      ease(node, 'w', node.warns, 6, 0.004)
+      ease(node, 'hotness', this.hot === node.host.ip || this.selected === node.host.ip ? 1 : 0, 9, 0.004)
+      if (gone && !node.up) { this.fading.delete(node); continue }
+      this.#raise(node)
+      const age = still ? 9 : (now - node.ping) / 1000
+      if (age < 4) moving = true
+      hosts.push({
+        x: node.x, z: node.z, top: node.top, step: node.step, up: node.up, amber: node.amber, self: node.host.isSelf,
+        lit: Math.exp(-age * 1.5), hot: node.hotness, age, ports: node.n, warns: node.w
+      })
     }
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4
-      this.gridG.appendChild(el('line', {
-        class: 'spoke',
-        x1: CX + Math.cos(a) * R_MIN * 0.35,
-        y1: CY + Math.sin(a) * R_MIN * 0.35,
-        x2: CX + Math.cos(a) * R_MAX,
-        y2: CY + Math.sin(a) * R_MAX
-      }))
+
+    const target = this.nodes.get(this.hot) || this.nodes.get(this.selected)
+    const aimed = !!target && !target.host.isSelf
+    if (aimed) {
+      // La que vuelve a prenderse ya nace apuntando; no viaja desde la anterior.
+      if (this.aim.on < 0.01) { this.aim.a = target.a; this.aim.r = target.r }
+      ease(this.aim, 'a', this.aim.a + shortWay(this.aim.a, target.a), 9)
+      ease(this.aim, 'r', target.r, 9)
     }
+    ease(this.aim, 'on', aimed ? 1 : 0, 10, 0.004)
+
+    const wave = still ? 1 : clamp((now - this.pulseAt) / 1300, 0, 1)
+    if (wave < 1) moving = true
+
+    const cam = this.#camera(this.at)
+    if (this.scene) {
+      if (gap) this.scene.adapt(gap)
+      this.scene.draw({
+        cam, width: this.width, height: this.height, head, power: this.power, lift: LOOK.lift, glow: LOOK.glow, rings: RINGS,
+        aim: [this.aim.a, this.aim.r, this.aim.on], pulse: [1 - (1 - wave) ** 3, (1 - wave) ** 2], drift: this.drift, size: this.crowd, hosts
+      })
+    } else if (this.flat.classList.contains('on')) this.#drawFlat(cam)
+
+    this.#project(cam)
+    // Los nombres buscan lugar unas diez veces por segundo, no en cada cuadro.
+    if (this.tagsDirty || (moving && now - (this.tagsAt || 0) > 100)) {
+      this.tagsDirty = false
+      this.tagsAt = now
+      this.#layoutTags()
+    }
+    this.#drawLeader()
+
+    if (moving || this.sweeping || this.ambient) this.raf = requestAnimationFrame(this.#frame)
+    // Un último cuadro con los nombres ya acomodados para donde quedó todo.
+    else if (this.tagsAt !== this.settled) { this.settled = this.tagsAt = now; this.#layoutTags() }
+  }
+
+  /** Dónde está y qué tan alta es la columna de un aparato. */
+  #raise (node, { a, r, n, up } = node) {
+    const step = Math.min(0.05, 0.4 / Math.max(1, n))
+    const top = (0.10 + n * step + (node.host.isGateway ? 0.05 : 0)) * LOOK.lift * up
+    const p = { x: Math.sin(a) * r, z: -Math.cos(a) * r, top, step }
+    return n === node.n && up === node.up && a === node.a && r === node.r ? Object.assign(node, p) : p
+  }
+
+  #place (cam, { x, z, top }) {
+    const p = cam.project(x, top + 0.045 * LOOK.lift, z)
+    return { x: p.x - this.box.x, y: p.y - this.box.y, k: clamp(cam.dist / p.w, 0.75, 1.25) * this.size, w: p.w }
+  }
+
+  /** Lleva las fichas y la escala a la pantalla. */
+  #project (cam) {
+    for (const node of this.nodes.values()) {
+      const p = this.#place(cam, node)
+      node.sx = p.x
+      node.sy = p.y
+      node.k = p.k
+      node.g.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px)`
+      node.body.style.transform = `scale(${p.k.toFixed(3)})`
+      // Los de adelante tapan a los de atrás; el apuntado, a todos.
+      node.g.style.zIndex = Math.round(2000 - p.w * 200) + (node.hotness > 0.5 ? 2000 : 0)
+    }
+    // La escala va siempre al fondo, gire como gire la mesa: los anillos son redondos.
+    this.marks = RINGS.map((r, i) => {
+      const p = cam.project(Math.sin(cam.yaw) * r, 0, -Math.cos(cam.yaw) * r)
+      const [x, y] = [p.x - this.box.x, p.y - this.box.y]
+      this.labels[i].style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`
+      return { x, y }
+    })
+  }
+
+  /** Sin WebGL la carta igual se lee: los mismos anillos, en líneas. */
+  #drawFlat (cam) {
+    let d = ''
+    for (const r of [...RINGS, 1, RIM]) {
+      for (let i = 0; i < 72; i++) {
+        const a = i / 72 * TAU
+        const p = cam.project(Math.sin(a) * r, 0, -Math.cos(a) * r)
+        d += `${i ? 'L' : 'M'}${(p.x - this.box.x).toFixed(1)} ${(p.y - this.box.y).toFixed(1)}`
+      }
+      d += 'Z'
+    }
+    this.flat.setAttribute('d', d)
   }
 
   /* ── Barrido ───────────────────────────────────────────────────────── */
 
   startSweep () {
     this.sweeping = true
-    this.sweepStart = performance.now()
-    this.sweepEl.classList.add('on')
     this.emptyEl.classList.add('gone')
+    // Si el anterior todavía se está apagando, el haz sigue desde donde iba.
+    if (this.power < 0.01) this.sweepStart = performance.now()
 
     // Con la ventana minimizada Chromium congela requestAnimationFrame, y los hosts
     // encontrados quedarían esperando un frame que no llega. El intervalo sigue
@@ -169,38 +419,37 @@ export class Radar {
     clearInterval(this.timer)
     this.timer = setInterval(this.#tick, 40)
     this.#tick()
+    this.#wake()
   }
 
   stopSweep () {
+    const was = this.sweeping
     this.sweeping = false
     clearInterval(this.timer)
     this.timer = null
-    this.sweepEl.classList.remove('on')
     // Lo que quedó en la cola se muestra igual: nadie se pierde por cortar el barrido.
     for (const host of this.pending.splice(0)) this.#reveal(host)
+    // Terminó: una onda sale del centro y se pierde contra el bisel.
+    if (was && this.nodes.size) this.pulseAt = performance.now()
+    this.#wake()
   }
 
-  #sweepAngle () {
-    const t = ((performance.now() - this.sweepStart) % SWEEP_MS) / SWEEP_MS
-    return t * Math.PI * 2 - Math.PI / 2
+  /** Por dónde va el filo, desde el norte. */
+  #head (now) {
+    return turnOf((now - this.sweepStart) / SWEEP_MS * TAU)
   }
 
   #tick = () => {
     if (!this.sweeping || !this.pending.length) return
-
-    const norm = (x) => ((x + Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
-    const sweepPos = norm(this.#sweepAngle())
     const now = performance.now()
+    const head = this.#head(now)
 
     for (let i = this.pending.length - 1; i >= 0; i--) {
       const host = this.pending[i]
-      const hostPos = norm(angleFor(host.ip))
-      const delta = (sweepPos - hostPos + Math.PI * 2) % (Math.PI * 2)
-
       // Lo revelamos cuando el barrido le pasa por encima. El plazo máximo es la red
       // de contención: si el navegador ralentiza los timers (ventana oculta), nadie
       // se queda esperando para siempre.
-      const crossed = delta < 0.5
+      const crossed = turnOf(head - angleFor(host.ip)) < 0.4
       const waitedTooLong = now - host.queuedAt > SWEEP_MS * 1.5
 
       if (crossed || waitedTooLong) {
@@ -230,157 +479,191 @@ export class Radar {
     }
 
     node.host = host
-    this.#position(node)
     this.#style(node)
+    this.#arrange()
   }
 
   #reveal (host) {
-    const g = el('g', { class: 'host-node appearing' })
-    // Dos ondas al aparecer, una detrás de la otra: se lee como "detectado".
-    const halo = el('circle', { class: 'halo', r: 13 })
-    const halo2 = el('circle', { class: 'halo second', r: 13 })
-    // El anillo punteado marca a los que no estaban la última vez.
-    const ring = el('circle', { class: 'mark', r: host.isGateway ? 20 : 16 })
-    // Y el anillo fino crece con los puertos abiertos: más grande, más expuesto.
-    const ports = el('circle', { class: 'ports', r: 0 })
-    const dot = el('circle', { class: 'dot', r: host.isGateway ? 13 : 9 })
-    // Todo se dibuja alrededor de (0, 0) y el grupo se ubica con transform: así
-    // el punto entero viaja a su anillo nuevo cuando cambia su latencia. La
-    // etiqueta va en su propio grupo, que se corre cuando hay que esquivar otra.
-    const tagPos = el('g', { class: 'tag-pos' })
-    const tag = el('text', { class: 'tag', x: 0, y: 0 })
-    tagPos.append(tag)
+    const g = el('host-node')
+    const body = g.appendChild(el('body'))
+    const disc = el('disc', 'button')
+    disc.type = 'button'
+    disc.tabIndex = -1
+    body.append(el('mark', 'i'), disc)
+    const tag = g.appendChild(el('tag', 'span'))
+    const now = performance.now()
 
-    g.append(halo, halo2, ring, ports, dot, tagPos)
-
-    const node = { g, halo, halo2, ring, ports, dot, tag, tagPos, host }
+    const node = { g, body, disc, tag, host, born: now, ping: now, up: 0, amber: 0, n: 0, w: 0, hotness: 0 }
     this.nodes.set(host.ip, node)
-
-    // El lugar se pone ANTES de entrar al DOM: si no, el primer cuadro lo
-    // dibujaba en (0, 0) y viajaba desde la esquina hasta su lugar.
-    this.#position(node)
     this.#style(node)
-    this.hostsG.appendChild(g)
+    // Nace con lo suyo puesto y en su lugar: lo que viaja es la columna, que sube.
+    node.amber = node.warns && !host.isSelf ? 1 : 0
+    node.n = node.ports
+    node.w = node.warns
+    // Uno más puede achicar las fichas de todos; #fit() ubica solo si algo cambió.
+    this.#fit()
+    this.#arrange()
+    node.a = node.ta
+    node.r = node.tr
+    this.hostsEl.appendChild(g)
+    if (this.box) { this.#raise(node); this.#project(this.#camera(this.at)); this.#layoutTags() }
 
-    g.addEventListener('click', () => this.onSelect?.(node.host))
-    g.addEventListener('mouseenter', (e) => {
+    disc.addEventListener('click', () => this.onSelect?.(node.host))
+    disc.addEventListener('mouseenter', () => {
       const h = node.host
-      const ports = h.ports?.length ? ` · ${h.ports.length} puerto${h.ports.length > 1 ? 's' : ''}` : ''
-      window.beaconTip?.show(e.currentTarget, `${hostName(h)} — ${h.ip}${ports}`)
+      const n = h.ports?.length || 0
+      const facts = [h.ip]
+      if (h.latency != null && !h.isSelf) facts.push(`${h.latency} ms`)
+      if (n) facts.push(`${n} puerto${n > 1 ? 's' : ''}`)
+      window.beaconTip?.show(disc, `${hostName(h)} — ${facts.join(' · ')}`)
+      this.highlight(h.ip)
       this.onHover?.(h)
     })
-    g.addEventListener('mouseleave', () => {
+    disc.addEventListener('mouseleave', () => {
       window.beaconTip?.hide()
+      this.highlight(null)
       this.onHover?.(null)
     })
 
     // Un tick de reloj, no de frame: así también funciona con la ventana en segundo plano.
-    setTimeout(() => {
-      g.classList.add('shown')
-      setTimeout(() => g.classList.remove('appearing'), 1200)
-    }, 16)
-  }
-
-  #position (node) {
-    const { host, g } = node
-    const a = angleFor(host.ip)
-    const r = radiusFor(host)
-    const x = CX + Math.cos(a) * r
-    const y = CY + Math.sin(a) * r
-
-    node.x = x
-    node.y = y
-    g.style.transform = `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px)`
-    this.#label(node, shortLabel(host))
-
-    this.#layoutTags()
+    setTimeout(() => g.classList.add('shown'), 16)
+    this.#wake()
   }
 
   /**
-   * El nombre de un punto que ya se ve cambia con un parpadeo corto (se
-   * resolvió su nombre, le pusieron un alias), no de un cuadro al otro. Si
-   * llegan varios seguidos, queda el último.
+   * Decide el lugar de cada uno. El radio no se toca nunca, que es un dato; el
+   * ángulo sí se puede correr un poco cuando dos fichas caerían una encima de la
+   * otra. Se reparte por orden de IP: con los mismos aparatos, siempre queda igual.
    */
-  #label (node, text) {
-    const { tag, tagPos, g } = node
-    if (tag.textContent === text && !tagPos.__next) return
-    if (!g.isConnected || !g.classList.contains('shown') || !tag.textContent) { tag.textContent = text; return }
-    tagPos.__next = text
-    if (tagPos.__blink) return
-    const out = tagPos.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' })
-    tagPos.__blink = out
-    let done = false
-    const back = () => {
-      if (done) return
-      done = true
-      tag.textContent = tagPos.__next
-      tagPos.__next = null
-      tagPos.__blink = null
-      out.cancel()
-      tagPos.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(.33, 1, .68, 1)' })
+  #arrange () {
+    if (!this.unit) return
+    // La mesa se ve de costado: para atrás todo queda más junto, y las de adelante son más grandes.
+    const need = (TOKEN * 2 * this.size + 5) * 1.12 / this.unit
+    const placed = []
+    for (const node of [...this.nodes.values()].sort((a, b) => ipOrder(a.host.ip) - ipOrder(b.host.ip))) {
+      const base = angleFor(node.host.ip)
+      const r = radiusFor(node.host)
+      const free = (a) => placed.every(p => Math.hypot(p.x - Math.sin(a) * r, p.z + Math.cos(a) * r) >= need)
+      let angle = base
+      if (r) {
+        for (let step = 1; step <= 36 && !free(angle); step++) {
+          angle = base + Math.ceil(step / 2) * (step % 2 ? 1 : -1) * 0.05
+        }
+        if (!free(angle)) angle = base
+      }
+      node.ta = angle
+      node.tr = r
+      placed.push({ x: Math.sin(angle) * r, z: -Math.cos(angle) * r })
     }
-    out.finished.then(back, () => {})
-    setTimeout(back, 260)
+    this.tagsDirty = true
+    this.#wake()
+  }
+
+  #label (node, text) {
+    const { tag, g } = node
+    if (node.shown === text) return
+    node.shown = text
+    if (!g.isConnected || !g.classList.contains('shown')) tag.textContent = text
+    else relay(tag, () => { tag.textContent = text })
   }
 
   /**
-   * Dos IPs pueden caer en ángulos vecinos y sus etiquetas quedarían una encima de
-   * la otra, ilegibles las dos. Cuando eso pasa, se bajan en escalones: se pierde
-   * un poco de prolijidad y se gana poder leerlas.
+   * Cada nombre busca un lugar libre alrededor de su ficha: arriba, abajo, a un
+   * costado, en diagonal; si el nombre entero no entra en ninguno, prueba acortado.
+   * El que ya tiene lugar no se muda mientras le sirva: con la mesa girando, los
+   * nombres no saltan. Primero eligen esta máquina, el router y los nuevos. El que
+   * no encuentra espera callado hasta que lo apunten: mejor eso que dos encimados.
    */
   #layoutTags () {
-    const placed = []
+    if (!this.marks) return
+    const all = [...this.nodes.values()].filter(n => n.sx !== undefined)
+    const box = (x, y, w, h) => ({ x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 })
+    const reach = (n) => TOKEN * n.k + (n.host.memory?.isNew ? 6 : 0)
+    const taken = all.map(n => ({ owner: n, ...box(n.sx, n.sy, reach(n) * 2, reach(n) * 2) }))
+    // La escala también ocupa lugar: un nombre encima de «20 ms» no deja leer ninguno.
+    for (const m of this.marks) taken.push(box(m.x, m.y, 42, 13))
 
-    for (const node of [...this.nodes.values()].sort((a, b) => a.y - b.y)) {
-      const baseY = node.host.isSelf ? node.y - 24 : node.y + 28
-      let y = baseY
-      let guard = 0
-
-      while (guard++ < 8 && placed.some(p =>
-        Math.abs(p.x - node.x) < LABEL_GAP_X && Math.abs(p.y - y) < LABEL_GAP_Y)) {
-        y += LABEL_GAP_Y
+    const rank = (n) => n.host.isSelf ? 0 : n.host.isGateway ? 1 : n.host.memory?.isNew ? 2 : 3
+    for (const node of all.sort((a, b) => rank(a) - rank(b) || ipOrder(a.host.ip) - ipOrder(b.host.ip))) {
+      const out = reach(node)
+      const find = (text, only) => {
+        const w = textWidth(text) + 6
+        const [side, lean, tall] = [out + 4 + w / 2, out * 0.75 + w / 2, out + 10]
+        const spots = [
+          [0, -tall], [0, tall], [side, 0], [-side, 0],
+          [lean, -out * 0.8], [-lean, -out * 0.8], [lean, out * 0.8], [-lean, out * 0.8]
+        ]
+        for (const [i, [dx, dy]] of spots.entries()) {
+          if (only !== undefined && only !== i) continue
+          // Al que se queda se le perdonan un par de píxeles: sin eso titila en el límite.
+          const slack = only === undefined ? 0 : 4
+          const b = box(node.sx + dx, node.sy + dy, w - slack, 14 - slack)
+          const inside = b.x0 > -8 && b.x1 < this.box.width + 8 && b.y0 > -16 && b.y1 < this.box.height + 8
+          if (inside && !taken.some(t => t.owner !== node && hits(t, b))) return { text, i, dx, dy, b }
+        }
+        return null
       }
-
-      // La etiqueta del centro va arriba; si fuera abajo chocaría con el primer
-      // anillo. El corrimiento es relativo al punto, y viaja si cambia.
-      node.tagPos.style.transform = `translateY(${(y - node.y).toFixed(2)}px)`
-      placed.push({ x: node.x, y })
+      const short = clipLabel(node.name)
+      const spot = (node.spot !== undefined && node.shown === node.name && find(node.name, node.spot)) ||
+        find(node.name) || find(short)
+      const { dx, dy } = spot || { dx: 0, dy: -out - 10 }
+      node.spot = spot?.i
+      node.tag.style.transform = `translate(-50%, -50%) translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`
+      node.g.classList.toggle('crowded', !spot)
+      this.#label(node, spot?.text ?? node.name)
+      if (spot) taken.push(spot.b)
     }
   }
 
   #style (node) {
-    const { g, host, ports } = node
-    // Radio del anillo de puertos: nada con cero, y crece hasta doce puertos.
-    const n = (host.ports || []).length
-    ports.setAttribute('r', n ? (host.isGateway ? 17 : 13) + Math.min(n, 12) * 1.4 : 0)
-    g.classList.toggle('has-ports', n > 0)
+    const { g, host, disc } = node
+    const ports = host.ports || []
+    node.ports = Math.min(PORTS_MAX, ports.length)
+    // Los riesgosos van abajo de la pila: si hay más puertos que anillos, no se pierden.
+    node.warns = Math.min(PORTS_MAX, ports.filter(p => p.risk === 'warn').length)
     g.classList.toggle('is-self', !!host.isSelf)
-    g.classList.toggle('risk-warn', (host.ports || []).some(p => p.risk === 'warn'))
+    g.classList.toggle('risk-warn', node.warns > 0)
     g.classList.toggle('is-new', !!host.memory?.isNew)
     g.classList.toggle('selected', this.selected === host.ip)
+
+    const kind = host.kind || 'unknown'
+    if (node.kind !== kind) {
+      const draw = () => { disc.innerHTML = icon(kind) }
+      if (node.kind && g.isConnected) relay(disc.firstElementChild, draw)
+      else draw()
+      node.kind = kind
+    }
+    node.name = shortLabel(host)
+    disc.setAttribute('aria-label', node.name)
   }
 
   /** Resalta el punto de un host cuando el mouse pasa por su tarjeta, y al revés. */
   highlight (ip) {
-    for (const [hostIp, node] of this.nodes) {
-      node.g.classList.toggle('hot', hostIp === ip)
-    }
+    this.hot = ip
+    for (const [hostIp, node] of this.nodes) node.g.classList.toggle('hot', hostIp === ip)
+    this.#wake()
   }
 
+  /** Elegir uno gira la mesa hasta traerlo adelante; soltarlo la devuelve. */
   select (ip) {
     this.selected = ip
-    for (const [hostIp, node] of this.nodes) {
-      node.g.classList.toggle('selected', hostIp === ip)
-    }
+    for (const [hostIp, node] of this.nodes) node.g.classList.toggle('selected', hostIp === ip)
+    const node = this.nodes.get(ip)
+    // Adelante y corrido hacia la izquierda: a la derecha va la hoja del detalle.
+    this.#turn(node?.tr ? node.ta - Math.PI - 0.6 : this.home)
   }
 
-  /** Dónde está el punto de un host en la pantalla, o null si no se ve. */
+  /**
+   * Dónde VA A QUEDAR el punto de un host en la pantalla, o null si no se ve: la
+   * mesa puede estar girando, y el que pregunta (el inspector) quiere el final.
+   */
   pointOf (ip) {
     const node = this.nodes.get(ip)
-    if (!node) return null
-    const r = this.svg.getBoundingClientRect()
-    const k = r.width / 1000
-    return { x: r.left + node.x * k, y: r.top + node.y * k }
+    if (!node || !this.box) return null
+    const end = this.#raise(node, { a: node.ta, r: node.tr, n: node.ports, up: 1 })
+    const p = this.#place(this.#camera({ yaw: this.to.yaw, tilt: this.to.tilt }), end)
+    const r = this.wrap.getBoundingClientRect()
+    return { x: r.left + p.x, y: r.top + p.y }
   }
 
   /**
@@ -391,7 +674,8 @@ export class Radar {
    */
   setLeader (ip, edge) {
     const node = ip && this.nodes.get(ip)
-    if (!node || !edge) {
+    this.leader = node && edge ? { ip, edge } : null
+    if (!this.leader) {
       for (const g of this.leaderG.children) {
         if (g.classList.contains('closing')) continue
         g.classList.add('closing')
@@ -399,34 +683,48 @@ export class Radar {
       }
       return
     }
+    this.#drawLeader()
+    this.#wake()
+  }
 
-    const r = this.svg.getBoundingClientRect()
-    const k = r.width / 1000
-    const toX = (px) => (px - r.left) / k
-    const toY = (px) => (px - r.top) / k
-
-    const ex = toX(edge.x)
-    const dir = ex > node.x ? 1 : -1
-    const ey = Math.min(Math.max(node.y, toY(edge.top)), toY(edge.bottom))
-    const start = node.x + dir * (node.host.isGateway ? 22 : 18)
+  /** El punto se mueve con la mesa, y la línea con él. */
+  #drawLeader () {
+    const node = this.leader && this.nodes.get(this.leader.ip)
+    if (!node || node.sx === undefined) return
+    const { edge } = this.leader
+    const r = this.wrap.getBoundingClientRect()
+    const [x, y] = [node.sx, node.sy]
+    const ex = edge.x - r.left
+    const dir = ex > x ? 1 : -1
+    const ey = clamp(y, edge.top - r.top, edge.bottom - r.top)
+    const start = x + dir * (TOKEN * node.k + 5)
     // El codo, a una distancia fija del canto; si el punto está más cerca que
     // eso, la línea va derecho.
-    const elbow = ex - dir * 34
-    const pts = Math.abs(ey - node.y) < 1 || (elbow - start) * dir < 0
-      ? [[start, node.y], [ex, ey]]
-      : [[start, node.y], [elbow, node.y], [ex, ey]]
-    const d = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ')
+    const elbow = ex - dir * 24
+    const pts = Math.abs(ey - y) < 1 || (elbow - start) * dir < 0
+      ? [[start, y], [ex, ey]]
+      : [[start, y], [elbow, y], [ex, ey]]
+    const d = pts.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)}`).join(' ')
 
     let g = [...this.leaderG.children].find(c => !c.classList.contains('closing'))
     if (!g) {
-      g = el('g', { class: 'leader' })
-      g.append(el('path', { pathLength: 1 }), el('circle', { r: 3 }))
+      g = svgEl('g')
+      g.setAttribute('class', 'leader')
+      const path = g.appendChild(svgEl('path'))
+      path.setAttribute('pathLength', 1)
+      g.appendChild(svgEl('circle')).setAttribute('r', 2.4)
       this.leaderG.appendChild(g)
     }
-    g.querySelector('path').setAttribute('d', d)
-    const end = g.querySelector('circle')
-    end.setAttribute('cx', ex.toFixed(1))
-    end.setAttribute('cy', ey.toFixed(1))
+    g.firstChild.setAttribute('d', d)
+    g.lastChild.setAttribute('cx', ex.toFixed(1))
+    g.lastChild.setAttribute('cy', ey.toFixed(1))
+  }
+
+  /** La ficha se apaga en su lugar, y su columna baja. */
+  #leave (node) {
+    node.g.classList.add('leaving')
+    setTimeout(() => node.g.remove(), 280)
+    this.fading.add(node)
   }
 
   /** Uno que resultó no estar (una entrada vieja de la tabla ARP): se apaga en su lugar. */
@@ -435,23 +733,23 @@ export class Radar {
     if (i > -1) this.pending.splice(i, 1)
     const node = this.nodes.get(ip)
     if (!node) return
-    if (this.selected === ip) { this.selected = null; this.setLeader(null) }
-    node.g.classList.add('leaving')
-    setTimeout(() => node.g.remove(), 280)
+    if (this.selected === ip) { this.setLeader(null); this.select(null) }
+    if (this.hot === ip) this.hot = null
     this.nodes.delete(ip)
-    this.#layoutTags()
+    this.#leave(node)
+    this.#fit()
+    this.#arrange()
   }
 
   /** Para otro escaneo: los puntos del anterior se apagan en su lugar. */
   clear () {
     this.setLeader(null)
-    for (const { g } of this.nodes.values()) {
-      g.classList.add('leaving')
-      setTimeout(() => g.remove(), 280)
-    }
+    const nodes = [...this.nodes.values()]
     this.nodes.clear()
+    for (const node of nodes) this.#leave(node)
     this.pending.length = 0
-    this.selected = null
+    this.hot = null
+    this.select(null)
     this.emptyEl.classList.remove('gone')
   }
 }

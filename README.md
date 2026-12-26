@@ -67,8 +67,10 @@ main/
 renderer/
   css/beacon.css     sistema visual: vidrio sobre el radar (la física de Opal)
   css/layout.css     el HUD: el radar de fondo y las hojas que flotan encima
+  css/radar.css      el radar: las fichas, los nombres, la escala
   css/fonts.css      la mono de los datos (Roboto Mono, empaquetada)
-  js/radar.js        el radar
+  js/radar.js        el radar: quién va dónde, la cámara, el barrido
+  js/scene.js        la mesa de luz del radar en 3D (WebGL 2) y su glow
   js/panel.js        lista y detalle
   js/about.js        acerca de: versión, actualizaciones, entorno
   js/watch.js        el popover de vigilancia
@@ -88,10 +90,27 @@ test/
 
 - **El radar es determinista.** El ángulo sale de la IP y el radio de la latencia, así
   que el mismo aparato vuelve siempre al mismo lugar y podés memorizar tu red de vista.
-- **El radar cuenta algo, no solo ubica.** Un anillo fino alrededor del punto crece
-  con los puertos abiertos (más grande, más expuesto) y se pone ámbar si alguno es
-  riesgoso; el punteado marca al que no estaba la última vez; dos ondas al aparecer.
+- **El radar cuenta algo, no solo ubica.** Cada aparato es una ficha con el ícono de
+  su tipo, parada sobre una columna con un anillo por puerto abierto (hasta doce), en
+  ámbar los riesgosos: cuantos más puertos, más alta. El punteado marca al que no
+  estaba la última vez.
   La leyenda de abajo dice solo lo que hay en pantalla.
+- **La escala es la de verdad.** Los anillos (1, 5, 20 y 100 ms) salen de la misma
+  cuenta que ubica a los aparatos. Al apuntar a uno, la mira gira hasta su rumbo y abre
+  un anillo en su latencia, para leerla contra la escala.
+- **La mesa se gira.** Arrastrando se rota y se inclina; doble click la devuelve a su
+  lugar. Al elegir un aparato gira sola hasta traerlo adelante. El look (inclinación,
+  glow, altura) son tres números en `LOOK`, en `radar.js`, elegidos sobre la maqueta
+  `docs/maqueta-radar-3d.html`.
+- **Nadie se encima.** Si dos fichas caen juntas se corre el ángulo, nunca el radio
+  (que es un dato), y siempre igual para los mismos aparatos. Los nombres buscan lugar
+  alrededor; el que no entra se acorta, y si ni así, espera al mouse.
+- **El haz y los ecos comparten reloj.** Cada aparato destella justo cuando el filo lo
+  cruza y se apaga hasta la vuelta siguiente.
+- **Quieto no gasta.** La luz se dibuja solo mientras algo se mueve: sin barrido y sin
+  nadie tocando nada, a los doce segundos el dibujo se detiene. Si la placa no llega a
+  unos 45 cuadros por segundo, baja la resolución de la luz (los textos no cambian), y
+  sin WebGL 2 queda la misma carta en líneas.
 - **Los aparatos que se presentan solos.** Un M-SEARCH de UPnP por multicast (desde
   cada interfaz, que con VirtualBox o WSL el "default" engaña) y otro directo a cada
   vivo; el que contesta entrega su ficha con el nombre que le puso la persona y el

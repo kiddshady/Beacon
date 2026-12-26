@@ -64,8 +64,11 @@ async function boot () {
   paintLayoutToggle()
 
   radar = new Radar({
+    wrap: $('#radar-wrap'),
+    canvas: $('#radar-scene'),
     svg: $('#radar'),
-    sweep: $('#radar-sweep'),
+    scale: $('#radar-scale'),
+    hosts: $('#radar-hosts'),
     empty: $('#radar-empty'),
     onSelect: (host) => selectHost(host.ip),
     onHover: (host) => hotCard($('#side-body'), host?.ip || null)
@@ -529,7 +532,7 @@ function renderLegend () {
   // Sin aparatos (un escaneo que arranca), la leyenda se apaga en su lugar.
   if (!hosts.length) { reconcile($('#radar-legend'), []); return }
   const items = [['', 'contesta']]
-  if (hosts.some(h => (h.ports || []).length)) items.push(['ring', 'anillo: puertos abiertos'])
+  if (hosts.some(h => (h.ports || []).length)) items.push(['ring', 'un anillo por puerto abierto'])
   if (hosts.some(h => (h.ports || []).some(p => p.risk === 'warn'))) items.push(['warn', 'puerto riesgoso'])
   if (hosts.some(h => h.memory?.isNew)) items.push(['new', 'nuevo en la red'])
   if (hosts.some(h => h.isSelf)) items.push(['self', 'esta máquina'])

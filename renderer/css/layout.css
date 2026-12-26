@@ -261,9 +261,7 @@
   box-shadow: inset 0 0 0 1px var(--danger-line), var(--e1);
 }
 
-/* ── Radar ─────────────────────────────────────────────────────────────────
-   Vive en la celda libre entre las hojas y se desborda por debajo de ellas:
-   el SVG y el barrido no recortan. */
+/* ── La celda del radar (el instrumento está en radar.css) ──────────────── */
 
 .radar-pane {
   grid-row: 3;
@@ -276,217 +274,6 @@
   min-height: 0;
   padding: 22px 18px 6px;
 }
-
-.radar-wrap {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  place-items: center;
-  /* Sin container-type las unidades cq no resuelven y el radar se desborda. */
-  container-type: size;
-  --radar: min(100cqw, 100cqh);
-}
-
-/* Un resplandor bajo donde vive el radar: le da al vidrio algo de color para
-   esmerilar aunque no haya barrido. */
-.radar-wrap::before {
-  content: '';
-  position: absolute;
-  width: calc(var(--radar) * 1.9);
-  height: calc(var(--radar) * 1.9);
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgb(var(--sig-rgb) / .075), rgb(var(--sig-rgb) / .025) 45%, transparent);
-  pointer-events: none;
-}
-
-/* Cuadrado y siempre contenido: manda la dimensión más chica del panel. */
-.radar {
-  position: relative;
-  width: var(--radar);
-  height: var(--radar);
-  overflow: visible;
-}
-#radar-grid { pointer-events: none; }
-
-/* El barrido: un cono con la estela detrás del filo, girando en sentido
-   horario. Es tres veces el radar para que pase también por debajo del vidrio,
-   apagándose hacia afuera. Solo existe mientras escanea: es lo único que
-   obliga a las hojas a esmerilar de nuevo en cada frame. */
-.radar-sweep {
-  position: absolute;
-  width: calc(var(--radar) * 3);
-  height: calc(var(--radar) * 3);
-  border-radius: 50%;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 280deg,
-    rgb(var(--sig-rgb) / .05) 318deg,
-    rgb(var(--sig-rgb) / .16) 350deg,
-    rgb(var(--sig-rgb) / .36) 359.6deg,
-    transparent 360deg
-  );
-  mask-image: radial-gradient(closest-side, #000 26%, rgb(0 0 0 / .4) 52%, transparent 100%);
-  opacity: 0;
-  transition: opacity var(--t-slow) var(--ease-soft);
-  pointer-events: none;
-}
-.radar-sweep.on { opacity: 1; animation: spin 3.4s linear infinite; }
-
-/* Anillos, radios y escala de rumbo */
-.ring { fill: none; stroke: rgb(255 255 255 / .075); stroke-width: 1; }
-.ring-label {
-  /* La escala de latencia es un dato: dice qué significa cada anillo. */
-  fill: var(--text-3);
-  font-size: 14px;
-  font-family: var(--mono);
-  letter-spacing: .04em;
-}
-.spoke { stroke: rgb(255 255 255 / .055); stroke-width: 1; }
-.ring.far, .spoke.far { stroke: url(#radar-far); }
-.far-stop { stop-color: #fff; stop-opacity: .07; }
-.far-stop.end { stop-opacity: 0; }
-
-.tick { stroke: rgb(255 255 255 / .12); stroke-width: 1; }
-.tick.major { stroke: rgb(255 255 255 / .24); }
-.bearing {
-  fill: var(--text-4);
-  font-size: 12px;
-  font-family: var(--mono);
-  letter-spacing: .08em;
-  text-anchor: middle;
-  dominant-baseline: central;
-}
-
-/* Puntos. Cada uno es un grupo que se ubica con transform: cuando llega su
-   latencia (o cambia), viaja a su anillo nuevo en vez de saltar; y al limpiar
-   el radar para otro escaneo se apaga en su lugar. */
-.host-node {
-  cursor: pointer;
-  transition: transform var(--t-slow) var(--ease), opacity var(--t-base) var(--ease-both);
-}
-.host-node.leaving { opacity: 0; pointer-events: none; }
-.host-node .tag-pos { transition: transform var(--t-slow) var(--ease); }
-.host-node .halo {
-  fill: none;
-  stroke: var(--sig);
-  stroke-width: 2;
-  opacity: 0;
-  transform-origin: center;
-  transform-box: fill-box;
-}
-.host-node.appearing .halo { animation: ping 1.1s var(--ease) forwards; }
-.host-node.appearing .halo.second { animation-delay: .28s; }
-
-/* Anillo de puertos: fino, crece con la cantidad. En ámbar si hay riesgo. */
-.host-node .ports {
-  fill: none;
-  stroke: var(--sig);
-  stroke-width: 1.2;
-  opacity: 0;
-  transition: r var(--t-slow) var(--ease), opacity var(--t-slow) var(--ease-soft), stroke var(--t-base) var(--ease-soft);
-}
-.host-node.has-ports.shown .ports { opacity: .38; }
-.host-node.has-ports:hover .ports, .host-node.has-ports.hot .ports, .host-node.has-ports.selected .ports { opacity: .7; }
-.host-node.risk-warn .ports { stroke: var(--warn); }
-
-.host-node .dot {
-  fill: var(--sig);
-  transition: r var(--t-base) var(--ease), fill var(--t-base) var(--ease-soft), filter var(--t-base) var(--ease-soft);
-  filter: drop-shadow(0 0 5px var(--sig-glow));
-}
-.host-node .glyph { fill: var(--bg); pointer-events: none; }
-/* La etiqueta lleva un contorno del color del fondo: se lee aunque cruce un anillo. */
-.host-node .tag {
-  fill: var(--text-2);
-  font-size: 15px;
-  font-family: var(--font);
-  text-anchor: middle;
-  paint-order: stroke;
-  stroke: var(--bg);
-  stroke-width: 5px;
-  stroke-linejoin: round;
-  opacity: 0;
-  /* El peso también se transiciona: Inter es variable y el 550 del elegido
-     llega en vez de saltar. */
-  transition: opacity var(--t-base) var(--ease-soft), fill var(--t-base) var(--ease-soft), font-weight var(--t-base) var(--ease-soft);
-  pointer-events: none;
-}
-
-.host-node.shown .tag { opacity: .85; }
-.host-node:hover .dot { filter: drop-shadow(0 0 12px var(--sig)); }
-.host-node:hover .tag { opacity: 1; fill: var(--text); }
-.host-node.selected .dot { fill: #effff6; filter: drop-shadow(0 0 14px var(--sig)); }
-.host-node.selected .tag { opacity: 1; fill: var(--text); font-weight: 550; }
-
-.host-node.risk-warn .dot { fill: var(--warn); filter: drop-shadow(0 0 6px var(--warn-glow)); }
-.host-node.risk-warn .halo { stroke: var(--warn); }
-.host-node.is-self .dot { fill: var(--text); filter: drop-shadow(0 0 6px rgb(255 255 255 / .3)); }
-
-/* Caliente: el mouse está sobre su tarjeta. Mismo trato que el hover directo. */
-.host-node.hot .dot { filter: drop-shadow(0 0 12px var(--sig)); }
-.host-node.hot .tag { opacity: 1; fill: var(--text); }
-
-/* Nuevo en la red: un anillo punteado que gira despacio alrededor del punto. */
-.host-node .mark {
-  fill: none;
-  stroke: var(--sig);
-  stroke-width: 1.5;
-  stroke-dasharray: 4 5;
-  opacity: 0;
-  transform-origin: center;
-  transform-box: fill-box;
-  transition: opacity var(--t-slow) var(--ease-soft);
-}
-.host-node.is-new.shown .mark { opacity: .7; animation: spin 14s linear infinite; }
-.host-node.is-new .tag { fill: var(--sig); }
-
-/* Estado vacío */
-.radar-empty {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-3);
-  text-align: center;
-  transition: opacity var(--t-slow) var(--ease-soft), transform var(--t-slow) var(--ease);
-}
-.radar-empty svg { width: 44px; height: 44px; color: var(--sig); opacity: .55; margin-bottom: 6px; filter: drop-shadow(0 0 8px var(--sig-glow)); }
-.radar-empty p { margin: 0; font-size: 13px; color: var(--text-2); }
-.radar-empty .hint { font-size: 12px; color: var(--text-3); }
-.radar-empty strong { color: var(--text); font-weight: 550; }
-.radar-empty.gone { opacity: 0; transform: scale(.94); pointer-events: none; }
-
-.radar-legend {
-  display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-  padding-top: 10px;
-  min-height: 24px;
-}
-.legend-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--text-3);
-  /* Sin `opacity: 0` de base: reconcile() le cancela esta entrada para correr
-     la suya, y con la base en 0 el ítem quedaba invisible para siempre. */
-  animation: rise var(--t-slow) var(--ease) both;
-}
-.legend-item i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--sig);
-  box-shadow: 0 0 6px var(--sig-glow);
-}
-.legend-item.warn i { background: var(--warn); box-shadow: 0 0 6px var(--warn-glow); }
-.legend-item.self i { background: var(--text); box-shadow: none; }
-.legend-item.ring i { width: 9px; height: 9px; background: transparent; box-shadow: inset 0 0 0 1px var(--sig); opacity: .7; }
-.legend-item.new i { width: 9px; height: 9px; background: transparent; box-shadow: none; border: 1px dashed var(--sig); }
 
 /* ── Hoja lateral ──────────────────────────────────────────────────────── */
 
@@ -781,6 +568,9 @@
   display: flex;
   flex-direction: column;
   opacity: 0;
+  /* Atrás le pasa el canto encendido de la mesa: con luz sola, el texto gris
+     quedaba sobre verde. La base oscura deja pasar el color y no el brillo. */
+  background: linear-gradient(var(--s1), var(--s1)), rgb(7 11 10 / .9);
   pointer-events: none;
   /* La salida más corta que la entrada, y en in-out: si cambia de lado, la
      del otro lado está esperando. */

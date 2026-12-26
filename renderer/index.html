@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="./css/fonts.css" />
   <link rel="stylesheet" href="./css/beacon.css" />
   <link rel="stylesheet" href="./css/layout.css" />
+  <link rel="stylesheet" href="./css/radar.css" />
 </head>
 <body>
   <div class="app">
@@ -17,17 +18,16 @@
       <svg><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="3" stitchTiles="stitch"/></filter><rect width="100%" height="100%" filter="url(#grain)"/></svg>
     </div>
 
-    <!-- El radar ocupa la ventana entera: todo lo demás flota encima. -->
+    <!-- El radar ocupa la ventana entera: todo lo demás flota encima. La luz se
+         dibuja acá (scene.js); las fichas y los textos son HTML y van en su celda. -->
+    <canvas class="radar-scene" id="radar-scene" aria-hidden="true"></canvas>
     <section class="radar-pane">
       <div class="radar-wrap" id="radar-wrap">
-        <div class="radar-sweep" id="radar-sweep"></div>
-        <svg class="radar" id="radar" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet">
-          <g id="radar-grid"></g>
-          <g id="radar-leader"></g>
-          <g id="radar-hosts"></g>
-        </svg>
+        <!-- La línea que va de un aparato a su detalle; y la carta en líneas, si no hay WebGL. -->
+        <svg class="radar-lines" id="radar" aria-hidden="true"><path id="radar-flat"/><g id="radar-leader"></g></svg>
+        <div class="radar-layer" id="radar-scale" aria-hidden="true"></div>
+        <div class="radar-layer" id="radar-hosts"></div>
         <div class="radar-empty" id="radar-empty">
-          <span data-icon="radar"></span>
           <p>Tu red, sin escanear todavía.</p>
           <p class="hint">Elegí qué querés saber y tocá <strong>Escanear</strong>.</p>
         </div>
